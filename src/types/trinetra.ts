@@ -1,0 +1,84 @@
+export type MediaKind = 'image' | 'video' | 'audio' | 'comparison';
+
+export type AssessmentLabel =
+  | 'Possible AI-generated content'
+  | 'Possible manipulated content'
+  | 'No strong manipulation indicators detected'
+  | 'Inconclusive — further verification required';
+
+export type AnalysisStatus = 'preliminary_client_check' | 'awaiting_server_detector';
+
+export interface FileMetadataSummary {
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  lastModifiedIso: string;
+  sha256: string;
+  dimensions?: string;
+  durationSeconds?: number;
+  audioChannels?: number;
+  audioSampleRate?: number;
+  containerSignature?: string;
+  metadataMarkers: string[];
+}
+
+export interface ForensicReport {
+  id: string;
+  title: string;
+  analysisType: MediaKind;
+  createdAt: string;
+  status: AnalysisStatus;
+  assessmentLabel: AssessmentLabel;
+  fileInfo: FileMetadataSummary;
+  technicalObservations: string[];
+  manipulationIndicators: string[];
+  detectorOutput: string;
+  confidenceNote: string;
+  limitations: string[];
+  nextSteps: string[];
+  geminiExplanationStatus: string;
+}
+
+export interface EvidenceItem {
+  id: string;
+  caseReference: string;
+  title: string;
+  description: string;
+  incidentDate: string;
+  createdAt: string;
+  fileName?: string;
+  fileType?: string;
+  fileSizeBytes?: number;
+  sha256?: string;
+  previewDataUrl?: string;
+}
+
+export interface IncidentRecord {
+  id: string;
+  caseReference: string;
+  incidentDate: string;
+  platform: string;
+  description: string;
+  urls: string[];
+  evidenceReference: string;
+  additionalNotes: string;
+  createdAt: string;
+}
+
+export interface UserProfile {
+  uid?: string;
+  displayName: string;
+  email: string;
+  photoURL?: string;
+  region: string;
+  preferredLanguage: string;
+  sessionMode: 'firebase_google' | 'stage1_local_preview';
+  joinedAt: string;
+}
+
+export interface UserSettings {
+  autoClearPreviewsOnExit: boolean;
+  consentBeforeServerUpload: boolean;
+  includeUncertaintyDisclaimerInExports: boolean;
+  reducedMotionPreferred: boolean;
+}

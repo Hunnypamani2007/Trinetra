@@ -1,0 +1,319 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidUserPrivateProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'region',
+          'preferredLanguage',
+          'autoClearPreviewsOnExit',
+          'consentBeforeServerUpload',
+          'includeUncertaintyDisclaimerInExports',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'region',
+          'preferredLanguage',
+          'autoClearPreviewsOnExit',
+          'consentBeforeServerUpload',
+          'includeUncertaintyDisclaimerInExports',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isBoundedString(data.displayName, 1, 120)
+        && isBoundedString(data.email, 3, 254)
+        && isBoundedString(data.region, 1, 100)
+        && data.preferredLanguage in ['English', 'Hindi']
+        && data.autoClearPreviewsOnExit is bool
+        && data.consentBeforeServerUpload is bool
+        && data.includeUncertaintyDisclaimerInExports is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStringList(arr, maxItems) {
+      return arr is list
+        && arr.size() <= maxItems
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 1000));
+    }
+
+    function isValidForensicReport(data, userId, reportId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'title',
+          'analysisType',
+          'status',
+          'assessmentLabel',
+          'fileName',
+          'mimeType',
+          'fileSizeBytes',
+          'lastModifiedIso',
+          'sha256',
+          'detectorOutput',
+          'confidenceNote',
+          'technicalObservations',
+          'manipulationIndicators',
+          'limitations',
+          'nextSteps',
+          'geminiExplanationStatus',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'title',
+          'analysisType',
+          'status',
+          'assessmentLabel',
+          'fileName',
+          'mimeType',
+          'fileSizeBytes',
+          'lastModifiedIso',
+          'sha256',
+          'dimensions',
+          'durationSeconds',
+          'detectorOutput',
+          'confidenceNote',
+          'technicalObservations',
+          'manipulationIndicators',
+          'limitations',
+          'nextSteps',
+          'geminiExplanationStatus',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == reportId
+        && isValidId(data.ownerUid)
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && isBoundedString(data.title, 3, 240)
+        && data.analysisType in ['image', 'video', 'audio', 'comparison']
+        && data.status in ['preliminary_client_check', 'awaiting_server_detector']
+        && isBoundedString(data.assessmentLabel, 3, 120)
+        && isBoundedString(data.fileName, 1, 260)
+        && isBoundedString(data.mimeType, 3, 120)
+        && data.fileSizeBytes is int
+        && data.fileSizeBytes >= 0
+        && isBoundedString(data.lastModifiedIso, 10, 64)
+        && data.sha256 is string
+        && data.sha256.size() == 64
+        && data.sha256.matches('^[a-f0-9]{64}$')
+        && (!('dimensions' in data) || isBoundedString(data.dimensions, 1, 64))
+        && (!('durationSeconds' in data) || (data.durationSeconds is number && data.durationSeconds >= 0))
+        && isBoundedString(data.detectorOutput, 5, 2000)
+        && isBoundedString(data.confidenceNote, 5, 2000)
+        && isValidStringList(data.technicalObservations, 20)
+        && isValidStringList(data.manipulationIndicators, 20)
+        && isValidStringList(data.limitations, 20)
+        && isValidStringList(data.nextSteps, 20)
+        && isBoundedString(data.geminiExplanationStatus, 3, 240)
+        && data.createdAt == request.time;
+    }
+
+    function isValidEvidenceRecord(data, userId, evidenceId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'caseReference',
+          'title',
+          'description',
+          'incidentDate',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'caseReference',
+          'title',
+          'description',
+          'incidentDate',
+          'fileName',
+          'fileType',
+          'fileSizeBytes',
+          'sha256',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == evidenceId
+        && isValidId(data.ownerUid)
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && isBoundedString(data.caseReference, 2, 80)
+        && isBoundedString(data.title, 3, 200)
+        && isBoundedString(data.description, 10, 4000)
+        && data.incidentDate is string
+        && data.incidentDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && (!('fileName' in data) || isBoundedString(data.fileName, 1, 260))
+        && (!('fileType' in data) || isBoundedString(data.fileType, 1, 120))
+        && (!('fileSizeBytes' in data) || (data.fileSizeBytes is int && data.fileSizeBytes >= 0))
+        && (!('sha256' in data) || (data.sha256 is string && data.sha256.size() == 64 && data.sha256.matches('^[a-f0-9]{64}$')))
+        && data.createdAt == request.time;
+    }
+
+    function isValidIncidentRecord(data, userId, incidentId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'caseReference',
+          'incidentDate',
+          'platform',
+          'description',
+          'urls',
+          'evidenceReference',
+          'additionalNotes',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'caseReference',
+          'incidentDate',
+          'platform',
+          'description',
+          'urls',
+          'evidenceReference',
+          'additionalNotes',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == incidentId
+        && isValidId(data.ownerUid)
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && isBoundedString(data.caseReference, 2, 80)
+        && data.incidentDate is string
+        && data.incidentDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && isBoundedString(data.platform, 2, 120)
+        && isBoundedString(data.description, 15, 4000)
+        && isValidStringList(data.urls, 20)
+        && isBoundedString(data.evidenceReference, 0, 120)
+        && isBoundedString(data.additionalNotes, 0, 2000)
+        && data.createdAt == request.time;
+    }
+
+    function hasValidParentUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
+    }
+
+    match /users/{userId} {
+      // Strictly owner-only read (contains PII email)
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserPrivateProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserPrivateProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'region',
+          'preferredLanguage',
+          'autoClearPreviewsOnExit',
+          'consentBeforeServerUpload',
+          'includeUncertaintyDisclaimerInExports',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
+
+      match /reports/{reportId} {
+        allow get: if isValidId(userId) && isValidId(reportId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(reportId)
+          && isVerifiedOwner(userId)
+          && isValidForensicReport(incoming(), userId, reportId)
+          && hasValidParentUser(userId);
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(reportId) && isVerifiedOwner(userId);
+      }
+
+      match /evidence/{evidenceId} {
+        allow get: if isValidId(userId) && isValidId(evidenceId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(evidenceId)
+          && isVerifiedOwner(userId)
+          && isValidEvidenceRecord(incoming(), userId, evidenceId)
+          && hasValidParentUser(userId);
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(evidenceId) && isVerifiedOwner(userId);
+      }
+
+      match /incidents/{incidentId} {
+        allow get: if isValidId(userId) && isValidId(incidentId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(incidentId)
+          && isVerifiedOwner(userId)
+          && isValidIncidentRecord(incoming(), userId, incidentId)
+          && hasValidParentUser(userId);
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(incidentId) && isVerifiedOwner(userId);
+      }
+    }
+  }
+}

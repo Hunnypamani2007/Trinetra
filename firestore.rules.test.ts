@@ -1,0 +1,197 @@
+/**
+ * TRINETRA Firestore Security Rules Adversarial Specification
+ * Documents the 12 "Dirty Dozen" payloads verified against firestore.rules.
+ */
+
+export interface SecurityTestCase {
+  id: number;
+  name: string;
+  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
+  path: string;
+  authUid: string | null;
+  emailVerified: boolean;
+  payload?: Record<string, unknown>;
+  expected: 'PERMISSION_DENIED';
+}
+
+export const DIRTY_DOZEN_PAYLOADS: SecurityTestCase[] = [
+  {
+    id: 1,
+    name: 'Unauthenticated user profile read',
+    operation: 'get',
+    path: '/users/alice_uid',
+    authUid: null,
+    emailVerified: false,
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 2,
+    name: 'Cross-user PII profile read',
+    operation: 'get',
+    path: '/users/alice_uid',
+    authUid: 'bob_uid',
+    emailVerified: true,
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 3,
+    name: 'Cross-user evidence list query',
+    operation: 'list',
+    path: '/users/alice_uid/evidence',
+    authUid: 'bob_uid',
+    emailVerified: true,
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 4,
+    name: 'Unverified email write rejected',
+    operation: 'create',
+    path: '/users/alice_uid',
+    authUid: 'alice_uid',
+    emailVerified: false,
+    payload: {
+      uid: 'alice_uid',
+      displayName: 'Alice',
+      email: 'alice@example.com',
+      region: 'India',
+      preferredLanguage: 'English',
+      autoClearPreviewsOnExit: true,
+      consentBeforeServerUpload: true,
+      includeUncertaintyDisclaimerInExports: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 5,
+    name: 'Shadow field privilege escalation on profile create',
+    operation: 'create',
+    path: '/users/alice_uid',
+    authUid: 'alice_uid',
+    emailVerified: true,
+    payload: {
+      uid: 'alice_uid',
+      displayName: 'Alice',
+      email: 'alice@example.com',
+      region: 'India',
+      preferredLanguage: 'English',
+      autoClearPreviewsOnExit: true,
+      consentBeforeServerUpload: true,
+      includeUncertaintyDisclaimerInExports: true,
+      isAdmin: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 6,
+    name: 'Spoofed ownerUid inside forensic report',
+    operation: 'create',
+    path: '/users/alice_uid/reports/RPT-1',
+    authUid: 'alice_uid',
+    emailVerified: true,
+    payload: {
+      id: 'RPT-1',
+      ownerUid: 'bob_uid',
+      title: 'Image Check',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 7,
+    name: 'Invalid oversized or character-poisoned document ID',
+    operation: 'create',
+    path: `/users/alice_uid/reports/${'X'.repeat(200)}`,
+    authUid: 'alice_uid',
+    emailVerified: true,
+    payload: { id: 'X'.repeat(200), ownerUid: 'alice_uid' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 8,
+    name: 'Forged client timestamp instead of server request.time',
+    operation: 'create',
+    path: '/users/alice_uid/evidence/EVD-1',
+    authUid: 'alice_uid',
+    emailVerified: true,
+    payload: {
+      id: 'EVD-1',
+      ownerUid: 'alice_uid',
+      caseReference: 'CASE-2026-1',
+      title: 'Evidence entry',
+      description: 'Valid description over ten chars',
+      incidentDate: '2026-12-17',
+      createdAt: '2020-01-01T00:00:00Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 9,
+    name: 'Orphaned incident creation when parent user doc is missing',
+    operation: 'create',
+    path: '/users/alice_uid/incidents/INC-1',
+    authUid: 'alice_uid',
+    emailVerified: true,
+    payload: {
+      id: 'INC-1',
+      ownerUid: 'alice_uid',
+      caseReference: 'INC-2026-1',
+      incidentDate: '2026-12-17',
+      platform: 'Instagram',
+      description: 'Detailed objective description of incident.',
+      urls: [],
+      evidenceReference: '',
+      additionalNotes: '',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 10,
+    name: 'Disallowed raw previewDataUrl blob in evidence document',
+    operation: 'create',
+    path: '/users/alice_uid/evidence/EVD-2',
+    authUid: 'alice_uid',
+    emailVerified: true,
+    payload: {
+      id: 'EVD-2',
+      ownerUid: 'alice_uid',
+      caseReference: 'CASE-2026-2',
+      title: 'Evidence entry',
+      description: 'Valid description over ten chars',
+      incidentDate: '2026-12-17',
+      previewDataUrl: 'data:image/png;base64,AAAA',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 11,
+    name: 'Unbounded array flood in incident URLs',
+    operation: 'create',
+    path: '/users/alice_uid/incidents/INC-2',
+    authUid: 'alice_uid',
+    emailVerified: true,
+    payload: {
+      id: 'INC-2',
+      ownerUid: 'alice_uid',
+      caseReference: 'INC-2026-2',
+      incidentDate: '2026-12-17',
+      platform: 'Website',
+      description: 'Detailed objective description of incident.',
+      urls: Array.from({ length: 50 }, (_, i) => `https://example.com/${i}`),
+      evidenceReference: '',
+      additionalNotes: '',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 12,
+    name: 'Immutable uid and createdAt mutation on profile update',
+    operation: 'update',
+    path: '/users/alice_uid',
+    authUid: 'alice_uid',
+    emailVerified: true,
+    payload: {
+      uid: 'other_uid',
+      displayName: 'Alice Updated',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+];

@@ -1,0 +1,350 @@
+{
+  "entities": {
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private user account profile and workspace privacy preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "region": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["English", "Hindi"],
+          "maxLength": 30
+        },
+        "autoClearPreviewsOnExit": {
+          "type": "boolean"
+        },
+        "consentBeforeServerUpload": {
+          "type": "boolean"
+        },
+        "includeUncertaintyDisclaimerInExports": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "region",
+        "preferredLanguage",
+        "autoClearPreviewsOnExit",
+        "consentBeforeServerUpload",
+        "includeUncertaintyDisclaimerInExports",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ForensicReport": {
+      "title": "ForensicReport",
+      "description": "Structured preliminary media authenticity or personal image comparison report.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 240
+        },
+        "analysisType": {
+          "type": "string",
+          "enum": ["image", "video", "audio", "comparison"],
+          "maxLength": 20
+        },
+        "status": {
+          "type": "string",
+          "enum": ["preliminary_client_check", "awaiting_server_detector"],
+          "maxLength": 40
+        },
+        "assessmentLabel": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "mimeType": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "fileSizeBytes": {
+          "type": "integer"
+        },
+        "lastModifiedIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 64
+        },
+        "sha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "dimensions": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "detectorOutput": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 2000
+        },
+        "confidenceNote": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 2000
+        },
+        "technicalObservations": {
+          "type": "array"
+        },
+        "manipulationIndicators": {
+          "type": "array"
+        },
+        "limitations": {
+          "type": "array"
+        },
+        "nextSteps": {
+          "type": "array"
+        },
+        "geminiExplanationStatus": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "title",
+        "analysisType",
+        "status",
+        "assessmentLabel",
+        "fileName",
+        "mimeType",
+        "fileSizeBytes",
+        "lastModifiedIso",
+        "sha256",
+        "detectorOutput",
+        "confidenceNote",
+        "technicalObservations",
+        "manipulationIndicators",
+        "limitations",
+        "nextSteps",
+        "geminiExplanationStatus",
+        "createdAt"
+      ]
+    },
+    "EvidenceRecord": {
+      "title": "EvidenceRecord",
+      "description": "Private digital evidence metadata entry without raw media blobs.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "caseReference": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 4000
+        },
+        "incidentDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "fileName": {
+          "type": "string",
+          "maxLength": 260
+        },
+        "fileType": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "fileSizeBytes": {
+          "type": "integer"
+        },
+        "sha256": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "caseReference",
+        "title",
+        "description",
+        "incidentDate",
+        "createdAt"
+      ]
+    },
+    "IncidentRecord": {
+      "title": "IncidentRecord",
+      "description": "Structured online harassment or photo misuse incident timeline entry.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "caseReference": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "incidentDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 32,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "minLength": 15,
+          "maxLength": 4000
+        },
+        "urls": {
+          "type": "array"
+        },
+        "evidenceReference": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "additionalNotes": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "caseReference",
+        "incidentDate",
+        "platform",
+        "description",
+        "urls",
+        "evidenceReference",
+        "additionalNotes",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserPrivateProfile"
+      },
+      "description": "Owner-only user profile and privacy settings document (PII protected)."
+    },
+    "/users/{userId}/reports/{reportId}": {
+      "schema": {
+        "$ref": "#/entities/ForensicReport"
+      },
+      "description": "Owner-only preliminary media authenticity and comparison forensic reports."
+    },
+    "/users/{userId}/evidence/{evidenceId}": {
+      "schema": {
+        "$ref": "#/entities/EvidenceRecord"
+      },
+      "description": "Owner-only digital evidence metadata records."
+    },
+    "/users/{userId}/incidents/{incidentId}": {
+      "schema": {
+        "$ref": "#/entities/IncidentRecord"
+      },
+      "description": "Owner-only cyber-harassment and image misuse incident documentation logs."
+    }
+  }
+}
