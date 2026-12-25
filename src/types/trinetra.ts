@@ -82,3 +82,138 @@ export interface UserSettings {
   includeUncertaintyDisclaimerInExports: boolean;
   reducedMotionPreferred: boolean;
 }
+
+export interface HighlightedRegionBox {
+  id: string;
+  label: string;
+  xPercent: number;
+  yPercent: number;
+  widthPercent: number;
+  heightPercent: number;
+  areaPercent: number;
+}
+
+export interface PhotoMetadataSnapshot {
+  fileName: string;
+  sha256: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  dimensions?: string;
+  cameraMake?: string;
+  cameraModel?: string;
+  software?: string;
+  dateTimeOriginal?: string;
+  modifyDate?: string;
+  colorSpace?: string;
+  hasGpsData: boolean;
+  c2paMarkerDetected: boolean;
+  digitalSourceType?: string;
+  pngTextKeys: string[];
+  aiToolKeywordsFound: string[];
+  anomalies: string[];
+  summaryNotes: string[];
+}
+
+export interface InvestigationCapabilities {
+  dedicatedFaceModelConfigured: boolean;
+  faceProviderName: string | null;
+  dedicatedAiDetectorConfigured: boolean;
+  aiDetectorProviderName: string | null;
+  deepfakeModelConfigured: boolean;
+  geminiVisionAvailable: boolean;
+  metadataParserAvailable: boolean;
+  serverStoragePolicy: string;
+  modelTrainingPolicy: string;
+}
+
+export interface PhotoMisuseInvestigation {
+  id: string;
+  title: string;
+  createdAt: string;
+  originalFileName: string;
+  originalSha256: string;
+  originalDimensions?: string;
+  suspiciousFileName: string;
+  suspiciousSha256: string;
+  suspiciousDimensions?: string;
+  exactBinaryMatch: boolean;
+  aspectRatioMismatch: boolean;
+  ephemeralMediaOnly?: boolean;
+
+  // Section 1: Face Similarity Assessment
+  faceSimilarity: {
+    status: 'completed' | 'unavailable';
+    displayLabel: string;
+    provider: string;
+    similarityScore: number | null;
+    thresholds: { e3?: number; e4?: number; e5?: number } | null;
+    originalFacesDetected: number | null;
+    suspiciousFacesDetected: number | null;
+    qualityAssessment: {
+      originalQuality: string;
+      suspiciousQuality: string;
+      lightingAngleNotes: string;
+      comparisonFeasible: boolean | null;
+      feasibilityReason: string;
+    };
+    visualNotes: string[];
+    summary: string;
+  };
+
+  // Section 2: AI-Generation Assessment
+  aiGeneration: {
+    status: 'completed' | 'unavailable';
+    displayLabel: string;
+    provider: string;
+    aiGeneratedScorePercent: number | null;
+    qualitativeIndicators: string[];
+    summary: string;
+  };
+
+  // Section 3: Image Manipulation Assessment
+  manipulation: {
+    status: 'completed' | 'unavailable';
+    displayLabel: string;
+    provider: string;
+    deepfakeScorePercent: number | null;
+    elaMeanResidual: number;
+    elaMaxResidual: number;
+    elaHeatmapDataUrl?: string;
+    qualitativeIndicators: string[];
+    summary: string;
+  };
+
+  // Section 4: Pixel-Level Comparison
+  pixelComparison: {
+    meanRgbDifferencePercent: number;
+    changedRegionRatioPercent: number;
+    diffHeatmapDataUrl?: string;
+    annotatedDiffDataUrl?: string;
+    note: string;
+  };
+
+  // Section 5: Metadata Findings
+  metadataFindings: {
+    original?: PhotoMetadataSnapshot;
+    suspicious?: PhotoMetadataSnapshot;
+    anomalyCount: number;
+    c2paDetected: boolean;
+    findingsSummary: string[];
+  };
+
+  // Section 6: Evidence & Highlighted Regions
+  evidenceRegions: {
+    regions: HighlightedRegionBox[];
+    regionsSummary: string[];
+    originalPreviewUrl?: string;
+    suspiciousPreviewUrl?: string;
+  };
+
+  // Section 7: Overall Investigation Summary
+  overallSummary: string;
+
+  // Section 8: Limitations & Recommended Next Steps
+  limitations: string[];
+  nextSteps: string[];
+}
+

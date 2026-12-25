@@ -5,7 +5,7 @@ import { useWorkspace } from '../context/WorkspaceContext';
 import womensSafetyImg from '../assets/images/trinetra_womens_safety_1797517936430.jpg';
 
 export function WomensSafetyOverviewPage() {
-  const { evidence, incidents } = useWorkspace();
+  const { evidence, incidents, investigations } = useWorkspace();
 
   return (
     <div className="space-y-8">
@@ -39,18 +39,21 @@ export function WomensSafetyOverviewPage() {
               <FileSearch className="w-5 h-5" aria-hidden="true" />
             </div>
             <h2 className="font-display text-lg font-semibold text-[#2C1B26]">
-              Personal Image Investigation
+              Photo Misuse Investigation
             </h2>
             <p className="text-sm text-[#65525C] leading-relaxed">
-              Compare an original photo you own against a suspected image to inspect pixel
-              differences, file hashes, and potential manipulation indicators.
+              Dual-track check for same-person verification, AI/manipulation screening, ELA,
+              RGB pixel comparison, and metadata inspection with an 8-section report.
+            </p>
+            <p className="text-xs text-[#8E7B84] tabular-nums">
+              {investigations.length} saved investigation{investigations.length === 1 ? '' : 's'}
             </p>
           </div>
           <Link
             to="/womens-safety/image-investigation"
             className="inline-flex items-center gap-2 text-sm font-semibold text-[#5B6D52] hover:underline underline-offset-4"
           >
-            Start Image Comparison
+            Start Photo Investigation
             <ArrowRight className="w-4 h-4" aria-hidden="true" />
           </Link>
         </article>

@@ -319,6 +319,183 @@
         "additionalNotes",
         "createdAt"
       ]
+    },
+    "PhotoInvestigation": {
+      "title": "PhotoInvestigation",
+      "description": "Structured 8-section Photo Misuse Investigation record (metadata and findings only; no raw photos or base64 blobs).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 240
+        },
+        "originalFileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "originalSha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "suspiciousFileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "suspiciousSha256": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "exactBinaryMatch": {
+          "type": "boolean"
+        },
+        "faceStatus": {
+          "type": "string",
+          "enum": ["completed", "unavailable"],
+          "maxLength": 24
+        },
+        "faceDisplayLabel": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "faceProvider": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "faceSimilarityScore": {
+          "type": "number"
+        },
+        "faceSummary": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 1200
+        },
+        "aiStatus": {
+          "type": "string",
+          "enum": ["completed", "unavailable"],
+          "maxLength": 24
+        },
+        "aiDisplayLabel": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "aiProvider": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "aiGeneratedScorePercent": {
+          "type": "number"
+        },
+        "deepfakeScorePercent": {
+          "type": "number"
+        },
+        "aiSummary": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 1200
+        },
+        "pixelMeanDiffPercent": {
+          "type": "number"
+        },
+        "pixelChangedRegionPercent": {
+          "type": "number"
+        },
+        "highlightedRegionsCount": {
+          "type": "integer"
+        },
+        "elaMeanResidual": {
+          "type": "number"
+        },
+        "metadataAnomalyCount": {
+          "type": "integer"
+        },
+        "c2paDetected": {
+          "type": "boolean"
+        },
+        "visualNotes": {
+          "type": "array"
+        },
+        "aiIndicators": {
+          "type": "array"
+        },
+        "manipulationIndicators": {
+          "type": "array"
+        },
+        "metadataFindings": {
+          "type": "array"
+        },
+        "highlightedRegionsSummary": {
+          "type": "array"
+        },
+        "overallSummary": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 2000
+        },
+        "limitations": {
+          "type": "array"
+        },
+        "nextSteps": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "title",
+        "originalFileName",
+        "originalSha256",
+        "suspiciousFileName",
+        "suspiciousSha256",
+        "exactBinaryMatch",
+        "faceStatus",
+        "faceDisplayLabel",
+        "faceProvider",
+        "faceSummary",
+        "aiStatus",
+        "aiDisplayLabel",
+        "aiProvider",
+        "aiSummary",
+        "pixelMeanDiffPercent",
+        "pixelChangedRegionPercent",
+        "highlightedRegionsCount",
+        "elaMeanResidual",
+        "metadataAnomalyCount",
+        "c2paDetected",
+        "visualNotes",
+        "aiIndicators",
+        "manipulationIndicators",
+        "metadataFindings",
+        "highlightedRegionsSummary",
+        "overallSummary",
+        "limitations",
+        "nextSteps",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -345,6 +522,12 @@
         "$ref": "#/entities/IncidentRecord"
       },
       "description": "Owner-only cyber-harassment and image misuse incident documentation logs."
+    },
+    "/users/{userId}/investigations/{investigationId}": {
+      "schema": {
+        "$ref": "#/entities/PhotoInvestigation"
+      },
+      "description": "Owner-only Photo Misuse Investigation reports (no raw photo blobs stored)."
     }
   }
 }

@@ -1,34 +1,126 @@
 import React, { useEffect, useState } from 'react';
-import { AlertCircle, Info, Upload } from 'lucide-react';
-import { ReportDocumentView } from '../components/ReportDocumentView';
-import { useWorkspace } from '../context/WorkspaceContext';
-import { ForensicReport } from '../types/trinetra';
+import { Link } from 'react-router-dom';
 import {
-  buildPreliminaryReport,
-  computeImagePixelDiff,
-  formatBytes,
-  inspectImageFile,
-  validateMediaFile,
-} from '../utils/mediaInspector';
+  AlertCircle,
+  CheckCircle2,
+  Info,
+  Lock,
+  ShieldAlert,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { InvestigationReportView } from '../components/InvestigationReportView';
+import { useWorkspace } from '../context/WorkspaceContext';
+import { auth } from '../firebase';
+import {
+  InvestigationCapabilities,
+  PhotoMetadataSnapshot,
+  PhotoMisuseInvestigation,
+} from '../types/trinetra';
+import { formatBytes, validateMediaFile } from '../utils/mediaInspector';
+import {
+  analyzePixelComparisonAndRegions,
+  computeErrorLevelAnalysis,
+  inspectClientMetadata,
+  readFileAsBase64,
+} from '../utils/photoForensics';
+
+interface ServerAnalyzeResponse {
+  analyzedAt: string;
+  exactBinaryMatch: boolean;
+  originalMetadata: Omit<PhotoMetadataSnapshot, 'fileName' | 'fileSizeBytes'> & {
+    byteLength: number;
+    width?: number;
+    height?: number;
+  };
+  suspiciousMetadata: Omit<PhotoMetadataSnapshot, 'fileName' | 'fileSizeBytes'> & {
+    byteLength: number;
+    width?: number;
+    height?: number;
+  };
+  dedicatedFace: {
+    status: 'completed' | 'unavailable';
+    provider: string | null;
+    displayLabel: string;
+    similarityScore: number | null;
+    thresholds: { e3?: number; e4?: number; e5?: number } | null;
+    originalFacesDetected: number | null;
+    suspiciousFacesDetected: number | null;
+    note: string;
+  };
+  dedicatedAi: {
+    status: 'completed' | 'unavailable';
+    provider: string | null;
+    displayLabel: string;
+    aiGeneratedScorePercent: number | null;
+    deepfakeScorePercent: number | null;
+    note: string;
+  };
+  geminiVisual: {
+    status: 'completed' | 'unavailable';
+    model: string;
+    originalFaceCount: number | null;
+    suspiciousFaceCount: number | null;
+    originalQuality: string;
+    suspiciousQuality: string;
+    comparisonFeasible: boolean;
+    feasibilityReason: string;
+    lightingAngleNotes: string;
+    visualComparisonNotes: string[];
+    visualAiIndicators: string[];
+    visualManipulationIndicators: string[];
+    summaryNote: string;
+    recommendedNextSteps: string[];
+    errorNote?: string;
+  };
+}
+
+const DEFAULT_LIMITATIONS = [
+  'Facial similarity scores indicate visual likeness only and never confirm legal identity or identify unknown individuals.',
+  'RGB pixel-difference percentages measure visual grid changes only and are never AI-generation probabilities.',
+  'Social media and messaging platforms routinely compress images and strip EXIF metadata; missing metadata does not prove manipulation.',
+  'Even when dedicated detectors report low scores or no anomalies, absence of detected artifacts never proves an image is authentic.',
+  'JPEG Error Level Analysis (ELA) can highlight edges, heavy textures, or re-saved areas alongside potential edits.',
+];
+
+const DEFAULT_NEXT_STEPS = [
+  'Preserve both original uncropped files alongside their SHA-256 checksums for chain-of-custody verification.',
+  'If you suspect unauthorized sharing or impersonation, record the case in the Digital Evidence Vault and document platform URLs in Incident Documentation.',
+  'Remember that unauthorized photo misuse can occur even when an image has zero digital edits.',
+  'For urgent safety or cyber-harassment concerns in India, consult Help & Emergency Resources (112, 181, cybercrime.gov.in).',
+];
 
 export function PersonalImageInvestigationPage() {
-  const { addReport } = useWorkspace();
+  const { isGoogleAuthenticated, investigations, addInvestigation, deleteInvestigation } =
+    useWorkspace();
 
+  const [capabilities, setCapabilities] = useState<InvestigationCapabilities | null>(null);
   const [originalFile, setOriginalFile] = useState<File | null>(null);
   const [originalUrl, setOriginalUrl] = useState<string | null>(null);
-
   const [suspectFile, setSuspectFile] = useState<File | null>(null);
   const [suspectUrl, setSuspectUrl] = useState<string | null>(null);
-
-  const [diffResult, setDiffResult] = useState<{
-    meanPixelDifferencePercent: number;
-    changedRegionRatioPercent: number;
-    diffDataUrl: string;
-  } | null>(null);
+  const [consentGranted, setConsentGranted] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isRunning, setIsRunning] = useState(false);
-  const [report, setReport] = useState<ForensicReport | null>(null);
+  const [activeInvestigation, setActiveInvestigation] =
+    useState<PhotoMisuseInvestigation | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/investigation/capabilities')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: InvestigationCapabilities | null) => {
+        if (active && data) setCapabilities(data);
+      })
+      .catch(() => {
+        // Server API may be offline in static-only preview
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -42,13 +134,33 @@ export function PersonalImageInvestigationPage() {
     };
   }, [suspectUrl]);
 
+  const clearPhoto = (slot: 'original' | 'suspect') => {
+    setError(null);
+    if (slot === 'original') {
+      if (originalUrl) URL.revokeObjectURL(originalUrl);
+      setOriginalFile(null);
+      setOriginalUrl(null);
+    } else {
+      if (suspectUrl) URL.revokeObjectURL(suspectUrl);
+      setSuspectFile(null);
+      setSuspectUrl(null);
+    }
+  };
+
+  const clearSession = () => {
+    clearPhoto('original');
+    clearPhoto('suspect');
+    setConsentGranted(false);
+    setActiveInvestigation(null);
+    setStatusMessage('Uploaded photographs and temporary previews cleared from browser memory.');
+  };
+
   const handleSelect = (
     e: React.ChangeEvent<HTMLInputElement>,
     slot: 'original' | 'suspect'
   ) => {
     setError(null);
-    setReport(null);
-    setDiffResult(null);
+    setStatusMessage(null);
     const file = e.target.files?.[0];
     if (!file) return;
 
@@ -68,58 +180,273 @@ export function PersonalImageInvestigationPage() {
       setSuspectFile(file);
       setSuspectUrl(url);
     }
+    e.target.value = '';
   };
 
   const handleInvestigate = async () => {
-    if (!originalFile || !originalUrl) {
-      setError('Please upload an original image that you own or have permission to inspect.');
+    if (!originalFile || !originalUrl || !suspectFile || !suspectUrl) {
+      setError('Please upload both an original/reference photograph and a suspicious photograph.');
       return;
     }
 
     setIsRunning(true);
     setError(null);
-    setDiffResult(null);
+    setStatusMessage('Running local pixel comparison, region clustering, ELA, and metadata checks…');
 
     try {
-      const origMeta = await inspectImageFile(originalFile, originalUrl);
-      const extraObs: string[] = [];
+      // 1. Always run real client-side forensic analysis locally
+      const [pixelRes, elaRes, clientOrigMeta, clientSuspMeta] = await Promise.all([
+        analyzePixelComparisonAndRegions(originalUrl, suspectUrl),
+        computeErrorLevelAnalysis(suspectUrl),
+        inspectClientMetadata(originalFile),
+        inspectClientMetadata(suspectFile),
+      ]);
 
-      if (suspectFile && suspectUrl) {
-        const suspMeta = await inspectImageFile(suspectFile, suspectUrl);
-        const diff = await computeImagePixelDiff(originalUrl, suspectUrl);
-        setDiffResult(diff);
+      const origDimensions = `${pixelRes.originalNaturalWidth} × ${pixelRes.originalNaturalHeight} px`;
+      const suspDimensions = `${pixelRes.suspiciousNaturalWidth} × ${pixelRes.suspiciousNaturalHeight} px`;
 
-        extraObs.push(
-          `Suspected image inspected: ${suspMeta.fileName} (${formatBytes(suspMeta.fileSizeBytes)}).`
-        );
-        extraObs.push(`Suspected image SHA-256: ${suspMeta.sha256.slice(0, 16)}…`);
-        if (origMeta.sha256 === suspMeta.sha256) {
-          extraObs.push(
-            'Exact cryptographic SHA-256 match between original and suspected file (identical binary file).'
-          );
+      let serverResult: ServerAnalyzeResponse | null = null;
+      let serverNotice = '';
+
+      // 2. Call authenticated server-side analysis only with explicit consent + Google Sign-In
+      const canCallServer = isGoogleAuthenticated && auth.currentUser && consentGranted;
+      if (canCallServer && auth.currentUser) {
+        if (originalFile.size > 10 * 1024 * 1024 || suspectFile.size > 10 * 1024 * 1024) {
+          serverNotice =
+            'One or both images exceed the 10 MB server-side analysis limit. Local forensic checks completed; dedicated server models skipped.';
         } else {
-          extraObs.push(
-            `Normalized canvas pixel comparison measured ${diff.meanPixelDifferencePercent}% mean RGB difference and ${diff.changedRegionRatioPercent}% changed pixel regions.`
-          );
+          setStatusMessage('Running server-side model checks in memory (no retention)…');
+          try {
+            const [idToken, origB64, suspB64] = await Promise.all([
+              auth.currentUser.getIdToken(),
+              readFileAsBase64(originalFile),
+              readFileAsBase64(suspectFile),
+            ]);
+
+            const response = await fetch('/api/investigation/analyze', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({
+                consentGranted: true,
+                originalImage: origB64,
+                suspiciousImage: suspB64,
+              }),
+            });
+
+            if (response.ok) {
+              serverResult = (await response.json()) as ServerAnalyzeResponse;
+            } else {
+              const errData = (await response.json().catch(() => ({}))) as { error?: string };
+              serverNotice =
+                errData.error || `Server analysis returned HTTP ${response.status}.`;
+            }
+          } catch (err) {
+            serverNotice =
+              err instanceof Error
+                ? `Server model analysis unavailable: ${err.message}`
+                : 'Server model analysis endpoint could not be reached.';
+          }
         }
-      } else {
-        extraObs.push(
-          'Single-image baseline inspection recorded. Add an optional suspected image to run visual pixel comparison.'
-        );
+      } else if (!isGoogleAuthenticated) {
+        serverNotice =
+          'Sign in with Google and grant consent to run server-side model checks. Local pixel, ELA, and metadata analysis completed.';
+      } else if (!consentGranted) {
+        serverNotice =
+          'Consent checkbox was not checked, so private photographs stayed strictly inside your browser and were not sent to the server.';
       }
 
-      extraObs.push(
-        'Important context: Unauthorized sharing or impersonation can occur without any digital alteration to an image.'
-      );
-      extraObs.push(
-        'Limitation: Visual similarity or pixel comparison never identifies who created, edited, or distributed an image.'
-      );
+      const originalMeta: PhotoMetadataSnapshot = serverResult
+        ? {
+            fileName: originalFile.name,
+            fileSizeBytes: serverResult.originalMetadata.byteLength,
+            dimensions: origDimensions,
+            ...serverResult.originalMetadata,
+          }
+        : { ...clientOrigMeta, dimensions: origDimensions };
 
-      const generated = buildPreliminaryReport('comparison', origMeta, extraObs);
-      setReport(generated);
-      addReport(generated);
+      const suspiciousMeta: PhotoMetadataSnapshot = serverResult
+        ? {
+            fileName: suspectFile.name,
+            fileSizeBytes: serverResult.suspiciousMetadata.byteLength,
+            dimensions: suspDimensions,
+            ...serverResult.suspiciousMetadata,
+          }
+        : { ...clientSuspMeta, dimensions: suspDimensions };
+
+      const exactBinaryMatch = originalMeta.sha256 === suspiciousMeta.sha256;
+
+      // Combine metadata findings across both photographs
+      const metadataFindingsSummary: string[] = [
+        exactBinaryMatch
+          ? 'Exact SHA-256 binary match: both uploaded files are byte-for-byte identical.'
+          : 'SHA-256 digests differ: the two files are not byte-for-byte identical.',
+        ...originalMeta.anomalies.map((a) => `Original: ${a}`),
+        ...suspiciousMeta.anomalies.map((a) => `Suspicious: ${a}`),
+        ...originalMeta.summaryNotes.map((n) => `Original: ${n}`),
+        ...suspiciousMeta.summaryNotes.map((n) => `Suspicious: ${n}`),
+      ];
+
+      const dedFace = serverResult?.dedicatedFace;
+      const dedAi = serverResult?.dedicatedAi;
+      const gem = serverResult?.geminiVisual;
+
+      const faceSummaryParts: string[] = [];
+      if (dedFace?.status === 'completed') {
+        faceSummaryParts.push(dedFace.note);
+      } else {
+        faceSummaryParts.push(
+          dedFace?.note ||
+            serverNotice ||
+            'Detection Unavailable: No dedicated biometric face-matching model returned a score.'
+        );
+      }
+      if (gem?.status === 'completed' && gem.feasibilityReason) {
+        faceSummaryParts.push(`Visual quality note (${gem.model}): ${gem.feasibilityReason}`);
+      }
+
+      const aiSummaryParts: string[] = [];
+      if (dedAi?.status === 'completed') {
+        aiSummaryParts.push(dedAi.note);
+      } else {
+        aiSummaryParts.push(
+          dedAi?.note ||
+            serverNotice ||
+            'Detection Unavailable: No dedicated AI-generated image detector returned a score.'
+        );
+      }
+      if (gem?.errorNote) {
+        aiSummaryParts.push(gem.errorNote);
+      }
+
+      const manipulationSummary =
+        dedAi?.deepfakeScorePercent !== null && dedAi?.deepfakeScorePercent !== undefined
+          ? `Dedicated deepfake classifier score returned (${dedAi.deepfakeScorePercent}%). Pair this with the JPEG Error Level Analysis (ELA) residual map and metadata review.`
+          : `Dedicated deepfake score: Detection Unavailable. Local JPEG Error Level Analysis (mean residual ${elaRes.meanResidual}, max ${elaRes.maxResidual}) was generated for manual compression-consistency review.`;
+
+      const overallSummary = [
+        exactBinaryMatch
+          ? 'Both files share an identical SHA-256 digest (exact copy).'
+          : `Normalized RGB grid comparison measured ${pixelRes.meanRgbDifferencePercent}% mean RGB difference across ${pixelRes.changedRegionRatioPercent}% changed pixels (${pixelRes.regions.length} clustered region(s)). Remember: pixel differences do not prove AI generation.`,
+        dedFace?.status === 'completed' && dedFace.similarityScore !== null
+          ? `Face++ embedding similarity returned ${dedFace.similarityScore} (likeness only; not legal identity).`
+          : 'Biometric face-embedding matching: Detection Unavailable.',
+        dedAi?.status === 'completed' && dedAi.aiGeneratedScorePercent !== null
+          ? `Dedicated AI-generation detector returned ${dedAi.aiGeneratedScorePercent}%.`
+          : 'Dedicated AI-generation scoring: Detection Unavailable.',
+        gem?.status === 'completed' && gem.summaryNote ? gem.summaryNote : '',
+        serverNotice && !serverResult ? serverNotice : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      const investigation: PhotoMisuseInvestigation = {
+        id: `INV-${Date.now().toString(36).toUpperCase()}`,
+        title: `Photo Misuse Investigation — ${suspectFile.name}`,
+        createdAt: new Date().toISOString(),
+        originalFileName: originalFile.name,
+        originalSha256: originalMeta.sha256,
+        originalDimensions: origDimensions,
+        suspiciousFileName: suspectFile.name,
+        suspiciousSha256: suspiciousMeta.sha256,
+        suspiciousDimensions: suspDimensions,
+        exactBinaryMatch,
+        aspectRatioMismatch: pixelRes.aspectRatioMismatch,
+        ephemeralMediaOnly: false,
+        faceSimilarity: {
+          status: dedFace?.status === 'completed' ? 'completed' : 'unavailable',
+          displayLabel:
+            dedFace?.status === 'completed' ? dedFace.displayLabel : 'Detection Unavailable',
+          provider: dedFace?.provider || (gem?.status === 'completed' ? `${gem.model} (quality only)` : 'None configured'),
+          similarityScore: dedFace?.similarityScore ?? null,
+          thresholds: dedFace?.thresholds ?? null,
+          originalFacesDetected:
+            dedFace?.originalFacesDetected ?? gem?.originalFaceCount ?? null,
+          suspiciousFacesDetected:
+            dedFace?.suspiciousFacesDetected ?? gem?.suspiciousFaceCount ?? null,
+          qualityAssessment: {
+            originalQuality:
+              gem?.status === 'completed'
+                ? gem.originalQuality
+                : `Local inspection only (${origDimensions}). Sign in and grant consent for automated visibility review.`,
+            suspiciousQuality:
+              gem?.status === 'completed'
+                ? gem.suspiciousQuality
+                : `Local inspection only (${suspDimensions}). Sign in and grant consent for automated visibility review.`,
+            lightingAngleNotes: gem?.lightingAngleNotes || '',
+            comparisonFeasible: gem?.status === 'completed' ? gem.comparisonFeasible : null,
+            feasibilityReason: gem?.feasibilityReason || '',
+          },
+          visualNotes: gem?.visualComparisonNotes || [],
+          summary: faceSummaryParts.join(' '),
+        },
+        aiGeneration: {
+          status:
+            dedAi?.status === 'completed' && dedAi.aiGeneratedScorePercent !== null
+              ? 'completed'
+              : 'unavailable',
+          displayLabel:
+            dedAi?.status === 'completed' && dedAi.aiGeneratedScorePercent !== null
+              ? dedAi.displayLabel
+              : 'Detection Unavailable',
+          provider: dedAi?.provider || 'None configured',
+          aiGeneratedScorePercent: dedAi?.aiGeneratedScorePercent ?? null,
+          qualitativeIndicators: gem?.visualAiIndicators || [],
+          summary: aiSummaryParts.join(' '),
+        },
+        manipulation: {
+          status:
+            dedAi?.deepfakeScorePercent !== null && dedAi?.deepfakeScorePercent !== undefined
+              ? 'completed'
+              : 'unavailable',
+          displayLabel:
+            dedAi?.deepfakeScorePercent !== null && dedAi?.deepfakeScorePercent !== undefined
+              ? 'Detector Score Returned'
+              : 'Detection Unavailable',
+          provider: dedAi?.provider || 'None configured (local ELA active)',
+          deepfakeScorePercent: dedAi?.deepfakeScorePercent ?? null,
+          elaMeanResidual: elaRes.meanResidual,
+          elaMaxResidual: elaRes.maxResidual,
+          elaHeatmapDataUrl: elaRes.elaHeatmapDataUrl,
+          qualitativeIndicators: gem?.visualManipulationIndicators || [],
+          summary: manipulationSummary,
+        },
+        pixelComparison: {
+          meanRgbDifferencePercent: pixelRes.meanRgbDifferencePercent,
+          changedRegionRatioPercent: pixelRes.changedRegionRatioPercent,
+          diffHeatmapDataUrl: pixelRes.diffHeatmapDataUrl,
+          annotatedDiffDataUrl: pixelRes.annotatedDiffDataUrl,
+          note: 'Normalized canvas RGB comparison measures pixel intensity differences between the two photographs after resizing to a shared inspection grid. RGB difference is never interpreted as AI-generation probability.',
+        },
+        metadataFindings: {
+          original: originalMeta,
+          suspicious: suspiciousMeta,
+          anomalyCount: originalMeta.anomalies.length + suspiciousMeta.anomalies.length,
+          c2paDetected: originalMeta.c2paMarkerDetected || suspiciousMeta.c2paMarkerDetected,
+          findingsSummary: metadataFindingsSummary,
+        },
+        evidenceRegions: {
+          regions: pixelRes.regions,
+          regionsSummary: pixelRes.regionsSummary,
+          originalPreviewUrl: originalUrl,
+          suspiciousPreviewUrl: suspectUrl,
+        },
+        overallSummary,
+        limitations: DEFAULT_LIMITATIONS,
+        nextSteps: [
+          ...(gem?.recommendedNextSteps || []),
+          ...DEFAULT_NEXT_STEPS,
+        ].slice(0, 8),
+      };
+
+      setActiveInvestigation(investigation);
+      addInvestigation(investigation);
+      setStatusMessage('Investigation report generated and saved to your private workspace.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to complete image comparison.');
+      setError(err instanceof Error ? err.message : 'Unable to complete photo investigation.');
+      setStatusMessage(null);
     } finally {
       setIsRunning(false);
     }
@@ -127,48 +454,136 @@ export function PersonalImageInvestigationPage() {
 
   return (
     <div className="space-y-8">
-      <div className="space-y-2">
-        <p className="text-xs font-medium text-[#5B6D52]">Module 02 · Personal Image Misuse Check</p>
-        <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#2C1B26]">
-          Personal Image Investigation
-        </h1>
-        <p className="text-sm text-[#65525C] max-w-3xl leading-relaxed">
-          Upload an original image you own or have permission to inspect, along with an optional
-          suspected image, to compare pixel-level differences and file hashes privately.
+      {/* Header */}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="space-y-2">
+          <p className="text-xs font-medium text-[#5B6D52]">
+            Module 02 · Women&apos;s Digital Safety · Photo Misuse Investigation
+          </p>
+          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#2C1B26]">
+            Photo Misuse Investigation
+          </h1>
+          <p className="text-sm text-[#65525C] max-w-3xl leading-relaxed">
+            Compare your original/reference photograph against a suspicious photograph using two
+            separate workflows: <strong>Same-Person Verification</strong> and{' '}
+            <strong>AI-Generated &amp; Manipulation Detection</strong>, alongside RGB pixel
+            comparison, JPEG ELA, and metadata forensics.
+          </p>
+        </div>
+
+        {(originalFile || suspectFile || activeInvestigation) && (
+          <button
+            type="button"
+            onClick={clearSession}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#7A2E44] bg-[#FDF2F4] border border-[#E5B8C4] hover:bg-[#F9E4E9] rounded-full transition-colors cursor-pointer no-print"
+          >
+            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+            Delete Photos &amp; Clear
+          </button>
+        )}
+      </div>
+
+      {/* Live Model Capability Status */}
+      <section className="bg-white border border-[#EEDEE2] rounded-2xl p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs no-print">
+        <div className="p-3 rounded-xl bg-[#FAF1EE]/65 border border-[#EEDEE2]">
+          <p className="text-[#8E7B84]">Dedicated Face Matcher</p>
+          <p className="font-semibold text-[#2C1B26] mt-0.5">
+            {capabilities?.dedicatedFaceModelConfigured
+              ? capabilities.faceProviderName
+              : 'Detection Unavailable'}
+          </p>
+        </div>
+        <div className="p-3 rounded-xl bg-[#FAF1EE]/65 border border-[#EEDEE2]">
+          <p className="text-[#8E7B84]">Dedicated AI-Image Detector</p>
+          <p className="font-semibold text-[#2C1B26] mt-0.5">
+            {capabilities?.dedicatedAiDetectorConfigured
+              ? capabilities.aiDetectorProviderName
+              : 'Detection Unavailable'}
+          </p>
+        </div>
+        <div className="p-3 rounded-xl bg-[#FAF1EE]/65 border border-[#EEDEE2]">
+          <p className="text-[#8E7B84]">Visual Quality Inspection</p>
+          <p className="font-semibold text-[#2C1B26] mt-0.5">
+            {capabilities?.geminiVisionAvailable ? 'Gemini (Stateless / No Storage)' : 'Detection Unavailable'}
+          </p>
+        </div>
+        <div className="p-3 rounded-xl bg-[#EFF3E8]/70 border border-[#D6E0CD]">
+          <p className="text-[#5B6D52]">Local Forensic Tools</p>
+          <p className="font-semibold text-[#2C1B26] mt-0.5">
+            RGB Diff · Regions · ELA · Metadata
+          </p>
+        </div>
+      </section>
+
+      {/* Privacy Notice */}
+      <div className="bg-[#EFF3E8] border border-[#D6E0CD] rounded-2xl p-5 flex items-start gap-3 text-xs sm:text-sm text-[#4D5D45] leading-relaxed no-print">
+        <ShieldAlert className="w-4 h-4 text-[#5B6D52] shrink-0 mt-0.5" aria-hidden="true" />
+        <p>
+          <strong className="text-[#2C1B26]">Privacy &amp; Honesty Commitment:</strong> Uploaded
+          photos are never written to disk, never saved to cloud databases, and never used for model
+          training. Missing dedicated detectors are shown honestly as{' '}
+          <strong>Detection Unavailable</strong> rather than fabricating scores or identities.
         </p>
       </div>
 
-      <div className="bg-[#EFF3E8] border border-[#D6E0CD] rounded-2xl p-5 flex items-start gap-3 text-sm text-[#2C1B26]">
-        <Info className="w-4 h-4 text-[#5B6D52] shrink-0 mt-0.5" aria-hidden="true" />
-        <div className="space-y-1 text-xs sm:text-sm text-[#4D5D45] leading-relaxed">
-          <p>
-            <strong className="text-[#2C1B26]">Respectful Boundaries:</strong> Unauthorized sharing
-            can occur even when a photo is not digitally altered. Pixel comparison measures visual
-            differences only and cannot identify who created or distributed an image.
-          </p>
+      {!isGoogleAuthenticated && (
+        <div className="bg-[#FCEBF0]/65 border border-[#F0D5DF] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#65525C] no-print">
+          <div className="flex items-start gap-2.5">
+            <Lock className="w-4 h-4 text-[#8D546B] shrink-0 mt-0.5" aria-hidden="true" />
+            <span>
+              You are in <strong>Local Preview</strong>. RGB comparison, ELA, and metadata checks
+              run directly in your browser. Sign in with Google to enable server-side model checks
+              and private cloud report storage.
+            </span>
+          </div>
+          <Link
+            to="/login"
+            className="px-4 py-1.5 font-medium text-white bg-[#8D546B] hover:bg-[#7A465B] rounded-full whitespace-nowrap"
+          >
+            Sign in with Google
+          </Link>
         </div>
-      </div>
+      )}
 
       {error && (
         <div
           role="alert"
-          className="flex items-start gap-2.5 p-4 rounded-xl bg-[#FDF2F4] border border-[#E5B8C4] text-sm text-[#7A2E44]"
+          className="flex items-start gap-2.5 p-4 rounded-xl bg-[#FDF2F4] border border-[#E5B8C4] text-sm text-[#7A2E44] no-print"
         >
           <AlertCircle className="w-4 h-4 text-[#9E3F5A] shrink-0 mt-0.5" aria-hidden="true" />
           <span>{error}</span>
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Original Owned Image */}
+      {statusMessage && !error && (
+        <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-[#EFF3E8] border border-[#C6D4B8] text-xs sm:text-sm text-[#3B4A34] no-print">
+          <CheckCircle2 className="w-4 h-4 text-[#5B6D52] shrink-0" aria-hidden="true" />
+          <span>{statusMessage}</span>
+        </div>
+      )}
+
+      {/* Dual Upload Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 no-print">
         <section className="bg-white border border-[#D6E0CD] rounded-2xl p-6 space-y-4">
-          <div>
-            <h2 className="font-display text-base font-semibold text-[#2C1B26]">
-              1. Original Image (Required)
-            </h2>
-            <p className="text-xs text-[#65525C] mt-0.5">
-              Select the baseline image you own or have consent to verify.
-            </p>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-semibold text-[#2C1B26]">
+                1. Original / Reference Photograph
+              </h2>
+              <p className="text-xs text-[#65525C] mt-0.5">
+                Upload the baseline photo you own or have permission to verify.
+              </p>
+            </div>
+            {originalFile && (
+              <button
+                type="button"
+                onClick={() => clearPhoto('original')}
+                aria-label="Delete original photograph"
+                className="p-1.5 rounded-lg text-[#8E7B84] hover:text-[#9E3F5A] hover:bg-[#FDF2F4] cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
           </div>
 
           <label
@@ -177,7 +592,9 @@ export function PersonalImageInvestigationPage() {
           >
             <Upload className="w-5 h-5 text-[#5B6D52] mb-2" aria-hidden="true" />
             <span className="text-xs font-semibold text-[#2C1B26]">
-              {originalFile ? originalFile.name : 'Choose original image'}
+              {originalFile
+                ? `${originalFile.name} (${formatBytes(originalFile.size)})`
+                : 'Choose original/reference photo'}
             </span>
             <span className="text-xs text-[#65525C] mt-0.5">JPG, PNG, WEBP · Max 20 MB</span>
             <input
@@ -202,15 +619,26 @@ export function PersonalImageInvestigationPage() {
           </div>
         </section>
 
-        {/* Optional Suspicious Image */}
         <section className="bg-white border border-[#F0D5DF] rounded-2xl p-6 space-y-4">
-          <div>
-            <h2 className="font-display text-base font-semibold text-[#2C1B26]">
-              2. Suspected Image (Optional)
-            </h2>
-            <p className="text-xs text-[#65525C] mt-0.5">
-              Upload a circulating or suspected copy to compare against your baseline.
-            </p>
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-semibold text-[#2C1B26]">
+                2. Suspicious Photograph
+              </h2>
+              <p className="text-xs text-[#65525C] mt-0.5">
+                Upload the suspected or circulating image for independent &amp; comparative review.
+              </p>
+            </div>
+            {suspectFile && (
+              <button
+                type="button"
+                onClick={() => clearPhoto('suspect')}
+                aria-label="Delete suspicious photograph"
+                className="p-1.5 rounded-lg text-[#8E7B84] hover:text-[#9E3F5A] hover:bg-[#FDF2F4] cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
           </div>
 
           <label
@@ -219,7 +647,9 @@ export function PersonalImageInvestigationPage() {
           >
             <Upload className="w-5 h-5 text-[#8D546B] mb-2" aria-hidden="true" />
             <span className="text-xs font-semibold text-[#2C1B26]">
-              {suspectFile ? suspectFile.name : 'Choose suspected image (optional)'}
+              {suspectFile
+                ? `${suspectFile.name} (${formatBytes(suspectFile.size)})`
+                : 'Choose suspicious photo'}
             </span>
             <span className="text-xs text-[#65525C] mt-0.5">JPG, PNG, WEBP · Max 20 MB</span>
             <input
@@ -235,73 +665,107 @@ export function PersonalImageInvestigationPage() {
             {suspectUrl ? (
               <img
                 src={suspectUrl}
-                alt="Suspected image preview"
+                alt="Suspicious image preview"
                 className="max-h-full max-w-full object-contain"
               />
             ) : (
-              <span className="text-xs text-[#8E7B84]">Optional comparison preview</span>
+              <span className="text-xs text-[#8E7B84]">Suspicious photo preview</span>
             )}
           </div>
         </section>
       </div>
 
-      <div className="flex justify-end">
+      {/* Explicit Consent & Action */}
+      <div className="bg-white border border-[#EEDEE2] rounded-2xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 no-print">
+        <label className="flex items-start gap-2.5 text-xs text-[#65525C] leading-relaxed cursor-pointer max-w-2xl">
+          <input
+            type="checkbox"
+            checked={consentGranted}
+            onChange={(e) => setConsentGranted(e.target.checked)}
+            className="mt-0.5 accent-[#5B6D52]"
+          />
+          <span>
+            I confirm I own or have explicit permission to inspect these photographs, and I consent
+            to temporary in-memory server-side analysis (no disk storage, no model training).
+          </span>
+        </label>
+
         <button
           type="button"
-          disabled={!originalFile || isRunning}
-          onClick={handleInvestigate}
-          className="px-6 py-2.5 text-sm font-medium text-white bg-[#5B6D52] hover:bg-[#4D5D45] disabled:opacity-50 disabled:cursor-not-allowed rounded-full transition-colors cursor-pointer"
+          disabled={!originalFile || !suspectFile || isRunning}
+          onClick={() => void handleInvestigate()}
+          className="px-6 py-2.5 text-sm font-medium text-white bg-[#5B6D52] hover:bg-[#4D5D45] disabled:opacity-50 disabled:cursor-not-allowed rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          {isRunning
-            ? 'Comparing Images…'
-            : suspectFile
-              ? 'Compare Images & Generate Report'
-              : 'Inspect Baseline & Generate Report'}
+          {isRunning ? 'Analyzing Photographs…' : 'Run Photo Misuse Investigation'}
         </button>
       </div>
 
-      {diffResult && (
-        <section className="bg-white border border-[#EEDEE2] rounded-2xl p-6 space-y-4">
-          <h2 className="font-display text-lg font-semibold text-[#2C1B26]">
-            Visual Pixel-Difference Map
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-center">
-            <div className="md:col-span-5">
-              <img
-                src={diffResult.diffDataUrl}
-                alt="Normalized pixel difference highlight map"
-                className="w-full rounded-xl border border-[#EEDEE2]"
-              />
-            </div>
-            <div className="md:col-span-7 space-y-3 text-sm text-[#65525C]">
-              <p>
-                Highlighted regions indicate pixels whose RGB intensity differs significantly after
-                resizing both images to a common inspection grid.
-              </p>
-              <div className="grid grid-cols-2 gap-4 pt-2">
-                <div className="p-3.5 rounded-xl bg-[#FAF1EE] border border-[#EEDEE2]">
-                  <p className="text-xs text-[#8E7B84]">Mean RGB Difference</p>
-                  <p className="font-display text-xl font-semibold text-[#2C1B26] tabular-nums mt-0.5">
-                    {diffResult.meanPixelDifferencePercent}%
-                  </p>
-                </div>
-                <div className="p-3.5 rounded-xl bg-[#FAF1EE] border border-[#EEDEE2]">
-                  <p className="text-xs text-[#8E7B84]">Changed Region Ratio</p>
-                  <p className="font-display text-xl font-semibold text-[#8D546B] tabular-nums mt-0.5">
-                    {diffResult.changedRegionRatioPercent}%
-                  </p>
-                </div>
-              </div>
-              <p className="text-xs text-[#8E7B84]">
-                Note: Resaving, cropping, or platform compression alters pixel values even when no
-                malicious edit occurred.
+      {/* Active 8-Section Investigation Report */}
+      {activeInvestigation && (
+        <InvestigationReportView
+          investigation={activeInvestigation}
+          onDelete={(id) => {
+            deleteInvestigation(id);
+            setActiveInvestigation(null);
+          }}
+        />
+      )}
+
+      {/* Saved Investigations List */}
+      {investigations.length > 0 && (
+        <section className="bg-white border border-[#EEDEE2] rounded-2xl p-6 space-y-4 no-print">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-base font-semibold text-[#2C1B26]">
+                Saved Photo Misuse Investigations ({investigations.length})
+              </h2>
+              <p className="text-xs text-[#65525C] mt-0.5 flex items-center gap-1.5">
+                <Info className="w-3.5 h-3.5 text-[#8E7B84]" aria-hidden="true" />
+                Structured summaries only; uploaded photos are not stored in cloud records.
               </p>
             </div>
           </div>
+
+          <div className="divide-y divide-[#EEDEE2]">
+            {investigations.map((inv) => (
+              <div
+                key={inv.id}
+                className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold text-[#2C1B26] truncate">{inv.title}</p>
+                  <p className="font-mono text-[11px] text-[#8E7B84] tabular-nums mt-0.5">
+                    {inv.id} · {new Date(inv.createdAt).toLocaleString()} · Face:{' '}
+                    {inv.faceSimilarity.displayLabel} · AI: {inv.aiGeneration.displayLabel}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveInvestigation(inv)}
+                    className="px-3.5 py-1.5 font-medium text-[#4D5D45] bg-[#EFF3E8] border border-[#D6E0CD] hover:bg-[#E4ECDA] rounded-full cursor-pointer"
+                  >
+                    Open Report
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteInvestigation(inv.id);
+                      if (activeInvestigation?.id === inv.id) {
+                        setActiveInvestigation(null);
+                      }
+                    }}
+                    aria-label={`Delete investigation ${inv.id}`}
+                    className="p-1.5 rounded-lg text-[#8E7B84] hover:text-[#9E3F5A] hover:bg-[#FDF2F4] cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         </section>
       )}
-
-      {report && <ReportDocumentView report={report} />}
     </div>
   );
 }

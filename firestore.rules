@@ -239,6 +239,126 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidPhotoInvestigation(data, userId, investigationId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerUid',
+          'title',
+          'originalFileName',
+          'originalSha256',
+          'suspiciousFileName',
+          'suspiciousSha256',
+          'exactBinaryMatch',
+          'faceStatus',
+          'faceDisplayLabel',
+          'faceProvider',
+          'faceSummary',
+          'aiStatus',
+          'aiDisplayLabel',
+          'aiProvider',
+          'aiSummary',
+          'pixelMeanDiffPercent',
+          'pixelChangedRegionPercent',
+          'highlightedRegionsCount',
+          'elaMeanResidual',
+          'metadataAnomalyCount',
+          'c2paDetected',
+          'visualNotes',
+          'aiIndicators',
+          'manipulationIndicators',
+          'metadataFindings',
+          'highlightedRegionsSummary',
+          'overallSummary',
+          'limitations',
+          'nextSteps',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerUid',
+          'title',
+          'originalFileName',
+          'originalSha256',
+          'suspiciousFileName',
+          'suspiciousSha256',
+          'exactBinaryMatch',
+          'faceStatus',
+          'faceDisplayLabel',
+          'faceProvider',
+          'faceSimilarityScore',
+          'faceSummary',
+          'aiStatus',
+          'aiDisplayLabel',
+          'aiProvider',
+          'aiGeneratedScorePercent',
+          'deepfakeScorePercent',
+          'aiSummary',
+          'pixelMeanDiffPercent',
+          'pixelChangedRegionPercent',
+          'highlightedRegionsCount',
+          'elaMeanResidual',
+          'metadataAnomalyCount',
+          'c2paDetected',
+          'visualNotes',
+          'aiIndicators',
+          'manipulationIndicators',
+          'metadataFindings',
+          'highlightedRegionsSummary',
+          'overallSummary',
+          'limitations',
+          'nextSteps',
+          'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == investigationId
+        && isValidId(data.ownerUid)
+        && data.ownerUid == userId
+        && data.ownerUid == request.auth.uid
+        && isBoundedString(data.title, 3, 240)
+        && isBoundedString(data.originalFileName, 1, 260)
+        && data.originalSha256 is string
+        && data.originalSha256.size() == 64
+        && data.originalSha256.matches('^[a-f0-9]{64}$')
+        && isBoundedString(data.suspiciousFileName, 1, 260)
+        && data.suspiciousSha256 is string
+        && data.suspiciousSha256.size() == 64
+        && data.suspiciousSha256.matches('^[a-f0-9]{64}$')
+        && data.exactBinaryMatch is bool
+        && data.faceStatus in ['completed', 'unavailable']
+        && isBoundedString(data.faceDisplayLabel, 3, 120)
+        && isBoundedString(data.faceProvider, 0, 120)
+        && (!('faceSimilarityScore' in data) || (data.faceSimilarityScore is number && data.faceSimilarityScore >= 0 && data.faceSimilarityScore <= 100))
+        && isBoundedString(data.faceSummary, 3, 1200)
+        && data.aiStatus in ['completed', 'unavailable']
+        && isBoundedString(data.aiDisplayLabel, 3, 120)
+        && isBoundedString(data.aiProvider, 0, 120)
+        && (!('aiGeneratedScorePercent' in data) || (data.aiGeneratedScorePercent is number && data.aiGeneratedScorePercent >= 0 && data.aiGeneratedScorePercent <= 100))
+        && (!('deepfakeScorePercent' in data) || (data.deepfakeScorePercent is number && data.deepfakeScorePercent >= 0 && data.deepfakeScorePercent <= 100))
+        && isBoundedString(data.aiSummary, 3, 1200)
+        && data.pixelMeanDiffPercent is number
+        && data.pixelMeanDiffPercent >= 0
+        && data.pixelMeanDiffPercent <= 100
+        && data.pixelChangedRegionPercent is number
+        && data.pixelChangedRegionPercent >= 0
+        && data.pixelChangedRegionPercent <= 100
+        && data.highlightedRegionsCount is int
+        && data.highlightedRegionsCount >= 0
+        && data.elaMeanResidual is number
+        && data.elaMeanResidual >= 0
+        && data.metadataAnomalyCount is int
+        && data.metadataAnomalyCount >= 0
+        && data.c2paDetected is bool
+        && isValidStringList(data.visualNotes, 12)
+        && isValidStringList(data.aiIndicators, 12)
+        && isValidStringList(data.manipulationIndicators, 12)
+        && isValidStringList(data.metadataFindings, 16)
+        && isValidStringList(data.highlightedRegionsSummary, 12)
+        && isBoundedString(data.overallSummary, 5, 2000)
+        && isValidStringList(data.limitations, 12)
+        && isValidStringList(data.nextSteps, 12)
+        && data.createdAt == request.time;
+    }
+
     function hasValidParentUser(userId) {
       return exists(/databases/$(database)/documents/users/$(userId))
         && get(/databases/$(database)/documents/users/$(userId)).data.uid == request.auth.uid;
@@ -313,6 +433,20 @@ service cloud.firestore {
 
         allow update: if false;
         allow delete: if isValidId(userId) && isValidId(incidentId) && isVerifiedOwner(userId);
+      }
+
+      match /investigations/{investigationId} {
+        allow get: if isValidId(userId) && isValidId(investigationId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().ownerUid == request.auth.uid;
+
+        allow create: if isValidId(userId)
+          && isValidId(investigationId)
+          && isVerifiedOwner(userId)
+          && isValidPhotoInvestigation(incoming(), userId, investigationId)
+          && hasValidParentUser(userId);
+
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(investigationId) && isVerifiedOwner(userId);
       }
     }
   }

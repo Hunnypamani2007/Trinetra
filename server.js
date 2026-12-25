@@ -1,0 +1,750 @@
+// server.ts
+import "dotenv/config";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { GoogleGenAI } from "@google/genai";
+import exifr from "exifr";
+import express from "express";
+var PORT = Number(process.env.PORT || 3e3);
+var MAX_DECODED_IMAGE_BYTES = 10 * 1024 * 1024;
+var ALLOWED_MIME_TYPES = /* @__PURE__ */ new Set(["image/jpeg", "image/png", "image/webp"]);
+var GOOGLE_CERTS_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com";
+function loadFirebaseProjectId() {
+  try {
+    const configPath = path.resolve(process.cwd(), "firebase-applet-config.json");
+    const raw = fs.readFileSync(configPath, "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed.projectId || "";
+  } catch {
+    return "";
+  }
+}
+var FIREBASE_PROJECT_ID = loadFirebaseProjectId();
+function getGeminiClient() {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { "User-Agent": "aistudio-build" } }
+  });
+}
+var cachedCerts = {};
+var certsExpiresAtMs = 0;
+async function getGooglePublicCerts() {
+  const now = Date.now();
+  if (Object.keys(cachedCerts).length > 0 && now < certsExpiresAtMs) {
+    return cachedCerts;
+  }
+  const res = await fetch(GOOGLE_CERTS_URL);
+  if (!res.ok) {
+    throw new Error(`Unable to retrieve Firebase public signing certificates (${res.status}).`);
+  }
+  const json = await res.json();
+  const cacheControl = res.headers.get("cache-control") || "";
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const ttlSeconds = maxAgeMatch ? Math.min(Number(maxAgeMatch[1]), 86400) : 3600;
+  cachedCerts = json;
+  certsExpiresAtMs = now + ttlSeconds * 1e3;
+  return cachedCerts;
+}
+function decodeBase64UrlJson(segment) {
+  const normalized = segment.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
+  return JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
+}
+async function verifyFirebaseBearerToken(req, res, next) {
+  try {
+    if (!FIREBASE_PROJECT_ID) {
+      res.status(503).json({
+        error: "Server authentication configuration is incomplete."
+      });
+      return;
+    }
+    const authHeader = req.headers.authorization || "";
+    if (!authHeader.startsWith("Bearer ")) {
+      res.status(401).json({
+        error: "Authentication required. Please sign in with Google to run server-side analysis."
+      });
+      return;
+    }
+    const token = authHeader.slice("Bearer ".length).trim();
+    const parts = token.split(".");
+    if (parts.length !== 3) {
+      res.status(401).json({ error: "Invalid authentication token format." });
+      return;
+    }
+    const [headerB64, payloadB64, signatureB64] = parts;
+    const header = decodeBase64UrlJson(headerB64);
+    const payload = decodeBase64UrlJson(payloadB64);
+    if (header.alg !== "RS256" || !header.kid) {
+      res.status(401).json({ error: "Unsupported token signing algorithm." });
+      return;
+    }
+    const nowSec = Math.floor(Date.now() / 1e3);
+    const expectedIssuer = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+    if (payload.iss !== expectedIssuer || payload.aud !== FIREBASE_PROJECT_ID || !payload.sub || typeof payload.sub !== "string" || payload.sub.length > 128 || !payload.exp || payload.exp <= nowSec || !payload.iat || payload.iat > nowSec + 300) {
+      res.status(401).json({ error: "Authentication token is expired or invalid." });
+      return;
+    }
+    const certs = await getGooglePublicCerts();
+    const cert = certs[header.kid];
+    if (!cert) {
+      res.status(401).json({ error: "Unable to match token signing certificate." });
+      return;
+    }
+    const sigNormalized = signatureB64.replace(/-/g, "+").replace(/_/g, "/");
+    const sigPadded = sigNormalized.padEnd(Math.ceil(sigNormalized.length / 4) * 4, "=");
+    const signatureBuf = Buffer.from(sigPadded, "base64");
+    const verifier = crypto.createVerify("RSA-SHA256");
+    verifier.update(`${headerB64}.${payloadB64}`);
+    verifier.end();
+    const valid = verifier.verify(cert, signatureBuf);
+    if (!valid) {
+      res.status(401).json({ error: "Authentication token signature verification failed." });
+      return;
+    }
+    req.caller = {
+      uid: payload.sub,
+      email: typeof payload.email === "string" ? payload.email : void 0
+    };
+    next();
+  } catch (err) {
+    console.error("Auth verification error:", err instanceof Error ? err.message : String(err));
+    res.status(401).json({ error: "Authentication verification failed. Please sign in again." });
+  }
+}
+var rateBuckets = /* @__PURE__ */ new Map();
+var RATE_WINDOW_MS = 10 * 60 * 1e3;
+var RATE_MAX_REQUESTS = 15;
+function checkRateLimit(uid) {
+  const now = Date.now();
+  const existing = rateBuckets.get(uid);
+  if (!existing || now - existing.windowStartMs > RATE_WINDOW_MS) {
+    rateBuckets.set(uid, { count: 1, windowStartMs: now });
+    return true;
+  }
+  if (existing.count >= RATE_MAX_REQUESTS) {
+    return false;
+  }
+  existing.count += 1;
+  return true;
+}
+function matchesMagicBytes(buffer, mimeType) {
+  if (buffer.length < 12) return false;
+  if (mimeType === "image/jpeg") {
+    return buffer[0] === 255 && buffer[1] === 216 && buffer[2] === 255;
+  }
+  if (mimeType === "image/png") {
+    return buffer[0] === 137 && buffer[1] === 80 && buffer[2] === 78 && buffer[3] === 71 && buffer[4] === 13 && buffer[5] === 10 && buffer[6] === 26 && buffer[7] === 10;
+  }
+  if (mimeType === "image/webp") {
+    return buffer.subarray(0, 4).toString("ascii") === "RIFF" && buffer.subarray(8, 12).toString("ascii") === "WEBP";
+  }
+  return false;
+}
+function validateImageInput(raw, label) {
+  if (!raw || typeof raw !== "object") {
+    throw new Error(`Missing ${label} image payload.`);
+  }
+  const obj = raw;
+  const rawMime = typeof obj.mimeType === "string" ? obj.mimeType.trim().toLowerCase() : "";
+  const mimeType = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+  if (!ALLOWED_MIME_TYPES.has(mimeType)) {
+    throw new Error(`Unsupported ${label} image format. Allowed: JPEG, PNG, WebP.`);
+  }
+  if (typeof obj.data !== "string" || obj.data.length === 0) {
+    throw new Error(`Empty ${label} image data.`);
+  }
+  const base64 = obj.data.includes(",") ? obj.data.split(",").pop() || "" : obj.data;
+  if (!/^[A-Za-z0-9+/=\s]+$/.test(base64)) {
+    throw new Error(`Malformed base64 data for ${label} image.`);
+  }
+  const cleanBase64 = base64.replace(/\s+/g, "");
+  const buffer = Buffer.from(cleanBase64, "base64");
+  if (buffer.length === 0 || buffer.length > MAX_DECODED_IMAGE_BYTES) {
+    throw new Error(`${label} image exceeds the 10 MB server analysis limit.`);
+  }
+  if (!matchesMagicBytes(buffer, mimeType)) {
+    throw new Error(`${label} file contents do not match the declared ${mimeType} format.`);
+  }
+  const fileName = typeof obj.fileName === "string" && obj.fileName.trim().length > 0 ? obj.fileName.trim().slice(0, 200) : `${label}.jpg`;
+  return {
+    buffer,
+    base64: cleanBase64,
+    mimeType,
+    fileName
+  };
+}
+var AI_TOOL_KEYWORDS = [
+  "midjourney",
+  "stable diffusion",
+  "dall-e",
+  "dalle",
+  "firefly",
+  "comfyui",
+  "automatic1111",
+  "novelai",
+  "flux",
+  "imagen",
+  "synthid",
+  "trainedalgorithmicmedia",
+  "compositewithtrainedalgorithmicmedia"
+];
+var EDITING_SOFTWARE_KEYWORDS = [
+  "photoshop",
+  "lightroom",
+  "gimp",
+  "canva",
+  "snapseed",
+  "picsart",
+  "faceapp",
+  "facetune",
+  "remini",
+  "pixlr",
+  "affinity"
+];
+function extractPngTextKeys(buffer) {
+  const keys = [];
+  const sampleParts = [];
+  if (buffer.length < 33 || buffer[0] !== 137 || buffer[1] !== 80) {
+    return { keys, sampleText: "" };
+  }
+  let offset = 8;
+  while (offset + 8 <= buffer.length && keys.length < 25) {
+    const length = buffer.readUInt32BE(offset);
+    const type = buffer.subarray(offset + 4, offset + 8).toString("ascii");
+    if (offset + 12 + length > buffer.length) break;
+    if (type === "tEXt" || type === "iTXt" || type === "zTXt") {
+      const chunkData = buffer.subarray(offset + 8, offset + 8 + length);
+      const nullIdx = chunkData.indexOf(0);
+      if (nullIdx > 0) {
+        const key = chunkData.subarray(0, nullIdx).toString("latin1").slice(0, 64);
+        if (!keys.includes(key)) keys.push(key);
+        if (type === "tEXt" && sampleParts.length < 8) {
+          sampleParts.push(chunkData.subarray(nullIdx + 1, Math.min(chunkData.length, nullIdx + 240)).toString("latin1"));
+        }
+      }
+    }
+    if (type === "IEND") break;
+    offset += 12 + length;
+  }
+  return { keys, sampleText: sampleParts.join(" ") };
+}
+function formatDateValue(value) {
+  if (value instanceof Date && Number.isFinite(value.getTime())) {
+    return value.toISOString();
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    return value.trim().slice(0, 64);
+  }
+  return void 0;
+}
+async function inspectMetadataBuffer(img) {
+  const sha256 = crypto.createHash("sha256").update(img.buffer).digest("hex");
+  const rawLatin = img.buffer.subarray(0, Math.min(img.buffer.length, 256 * 1024)).toString("latin1");
+  const rawLower = rawLatin.toLowerCase();
+  const c2paMarkerDetected = rawLower.includes("c2pa") || rawLower.includes("jumb") || rawLower.includes("urn:uuid:c2pa") || rawLower.includes("contentauth");
+  const pngInfo = img.mimeType === "image/png" ? extractPngTextKeys(img.buffer) : { keys: [], sampleText: "" };
+  let parsed = {};
+  try {
+    const result = await exifr.parse(img.buffer, {
+      tiff: true,
+      exif: true,
+      gps: true,
+      xmp: true,
+      iptc: true,
+      icc: false,
+      jfif: true,
+      ihdr: true
+    });
+    if (result && typeof result === "object") {
+      parsed = result;
+    }
+  } catch {
+  }
+  const cameraMake = typeof parsed.Make === "string" ? parsed.Make.trim().slice(0, 80) : void 0;
+  const cameraModel = typeof parsed.Model === "string" ? parsed.Model.trim().slice(0, 80) : void 0;
+  const software = typeof parsed.Software === "string" ? parsed.Software.trim().slice(0, 120) : typeof parsed.CreatorTool === "string" ? parsed.CreatorTool.trim().slice(0, 120) : void 0;
+  const dateTimeOriginal = formatDateValue(parsed.DateTimeOriginal ?? parsed.CreateDate);
+  const modifyDate = formatDateValue(parsed.ModifyDate);
+  const colorSpace = typeof parsed.ColorSpace === "string" ? parsed.ColorSpace.slice(0, 40) : typeof parsed.ColorSpace === "number" ? String(parsed.ColorSpace) : void 0;
+  const hasGpsData = typeof parsed.latitude === "number" || typeof parsed.longitude === "number" || Boolean(parsed.GPSLatitude);
+  const digitalSourceType = typeof parsed.DigitalSourceType === "string" ? parsed.DigitalSourceType.trim().slice(0, 120) : void 0;
+  const width = typeof parsed.ImageWidth === "number" ? parsed.ImageWidth : typeof parsed.ExifImageWidth === "number" ? parsed.ExifImageWidth : void 0;
+  const height = typeof parsed.ImageHeight === "number" ? parsed.ImageHeight : typeof parsed.ExifImageHeight === "number" ? parsed.ExifImageHeight : void 0;
+  const searchCorpus = [
+    software || "",
+    digitalSourceType || "",
+    pngInfo.keys.join(" "),
+    pngInfo.sampleText,
+    rawLower.slice(0, 65536)
+  ].join(" ").toLowerCase();
+  const aiToolKeywordsFound = AI_TOOL_KEYWORDS.filter((kw) => searchCorpus.includes(kw));
+  const editingSoftwareFound = EDITING_SOFTWARE_KEYWORDS.filter(
+    (kw) => (software || "").toLowerCase().includes(kw)
+  );
+  const anomalies = [];
+  const summaryNotes = [];
+  if (aiToolKeywordsFound.length > 0) {
+    anomalies.push(
+      `Metadata or binary headers contain generator-related string marker(s): ${aiToolKeywordsFound.join(", ")}.`
+    );
+  }
+  if (editingSoftwareFound.length > 0) {
+    anomalies.push(`Software tag indicates image-editing tool: ${software}.`);
+  }
+  if (dateTimeOriginal && modifyDate && dateTimeOriginal !== modifyDate) {
+    anomalies.push(
+      `Timestamp mismatch: original capture (${dateTimeOriginal}) differs from modified date (${modifyDate}).`
+    );
+  }
+  if (digitalSourceType) {
+    summaryNotes.push(`IPTC/XMP DigitalSourceType reported: ${digitalSourceType}.`);
+  }
+  if (c2paMarkerDetected) {
+    summaryNotes.push(
+      "Binary C2PA/JUMBF marker detected (manifest signature cryptographic verification requires a dedicated C2PA verifier)."
+    );
+  }
+  if (hasGpsData) {
+    summaryNotes.push(
+      "Embedded GPS location metadata is present (raw coordinates are intentionally withheld from reports for privacy)."
+    );
+  }
+  if (!cameraMake && !cameraModel && !software && !dateTimeOriginal) {
+    summaryNotes.push(
+      "Minimal or stripped EXIF metadata. Social platforms and messaging apps routinely strip metadata during upload, so absence does not indicate manipulation."
+    );
+  } else if (cameraMake || cameraModel) {
+    summaryNotes.push(`Camera tag present: ${[cameraMake, cameraModel].filter(Boolean).join(" ")}.`);
+  }
+  if (pngInfo.keys.length > 0) {
+    summaryNotes.push(`PNG text chunk key(s) present: ${pngInfo.keys.join(", ")}.`);
+  }
+  return {
+    sha256,
+    mimeType: img.mimeType,
+    byteLength: img.buffer.length,
+    width,
+    height,
+    cameraMake,
+    cameraModel,
+    software,
+    dateTimeOriginal,
+    modifyDate,
+    colorSpace,
+    hasGpsData,
+    c2paMarkerDetected,
+    digitalSourceType,
+    pngTextKeys: pngInfo.keys,
+    aiToolKeywordsFound,
+    anomalies,
+    summaryNotes
+  };
+}
+async function runDedicatedFaceMatching(original, suspicious) {
+  const apiKey = process.env.FACEPP_API_KEY?.trim();
+  const apiSecret = process.env.FACEPP_API_SECRET?.trim();
+  if (!apiKey || !apiSecret) {
+    return {
+      status: "unavailable",
+      provider: null,
+      displayLabel: "Detection Unavailable",
+      similarityScore: null,
+      thresholds: null,
+      originalFacesDetected: null,
+      suspiciousFacesDetected: null,
+      note: "No dedicated biometric face-embedding provider (FACEPP_API_KEY / FACEPP_API_SECRET) is configured on the server. No similarity score is fabricated."
+    };
+  }
+  try {
+    const form = new URLSearchParams();
+    form.set("api_key", apiKey);
+    form.set("api_secret", apiSecret);
+    form.set("image_base64_1", original.base64);
+    form.set("image_base64_2", suspicious.base64);
+    const response = await fetch("https://api-us.faceplusplus.com/facepp/v3/compare", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString()
+    });
+    const data = await response.json();
+    if (!response.ok || data.error_message) {
+      return {
+        status: "unavailable",
+        provider: "Face++ Compare API (v3)",
+        displayLabel: "Detection Unavailable",
+        similarityScore: null,
+        thresholds: null,
+        originalFacesDetected: Array.isArray(data.faces1) ? data.faces1.length : null,
+        suspiciousFacesDetected: Array.isArray(data.faces2) ? data.faces2.length : null,
+        note: data.error_message ? `Face++ returned an error: ${data.error_message}` : `Face++ returned HTTP ${response.status}.`
+      };
+    }
+    const faces1Count = Array.isArray(data.faces1) ? data.faces1.length : 0;
+    const faces2Count = Array.isArray(data.faces2) ? data.faces2.length : 0;
+    const hasScore = typeof data.confidence === "number" && Number.isFinite(data.confidence);
+    let note = "Facial embedding similarity score produced by Face++ Compare API (v3). Similarity scores indicate visual/biometric likeness only and never confirm legal identity.";
+    if (faces1Count === 0 || faces2Count === 0) {
+      note = "Insufficient facial visibility in one or both photographs; no reliable face comparison could be completed.";
+    } else if (faces1Count > 1 || faces2Count > 1) {
+      note = `Multiple faces detected (original: ${faces1Count}, suspicious: ${faces2Count}). Face++ compares the largest detected face in each photo; crop carefully with consent before relying on this score.`;
+    }
+    return {
+      status: hasScore ? "completed" : "unavailable",
+      provider: "Face++ Compare API (v3)",
+      displayLabel: hasScore ? "Embedding Score Returned" : "Detection Unavailable",
+      similarityScore: hasScore ? Number(data.confidence.toFixed(2)) : null,
+      thresholds: data.thresholds ? {
+        e3: data.thresholds["1e-3"],
+        e4: data.thresholds["1e-4"],
+        e5: data.thresholds["1e-5"]
+      } : null,
+      originalFacesDetected: faces1Count,
+      suspiciousFacesDetected: faces2Count,
+      note
+    };
+  } catch (err) {
+    console.error("Face++ compare error:", err instanceof Error ? err.message : String(err));
+    return {
+      status: "unavailable",
+      provider: "Face++ Compare API (v3)",
+      displayLabel: "Detection Unavailable",
+      similarityScore: null,
+      thresholds: null,
+      originalFacesDetected: null,
+      suspiciousFacesDetected: null,
+      note: "Unable to reach the configured Face++ Compare API endpoint."
+    };
+  }
+}
+async function runDedicatedAiDetection(suspicious) {
+  const seUser = process.env.SIGHTENGINE_API_USER?.trim();
+  const seSecret = process.env.SIGHTENGINE_API_SECRET?.trim();
+  if (seUser && seSecret) {
+    try {
+      const formData = new FormData();
+      const blob = new Blob([new Uint8Array(suspicious.buffer)], { type: suspicious.mimeType });
+      formData.append("media", blob, suspicious.fileName);
+      formData.append("models", "genai,deepfake");
+      formData.append("api_user", seUser);
+      formData.append("api_secret", seSecret);
+      const response = await fetch("https://api.sightengine.com/1.0/check.json", {
+        method: "POST",
+        body: formData
+      });
+      const data = await response.json();
+      if (!response.ok || data.status !== "success") {
+        return {
+          status: "unavailable",
+          provider: "Sightengine GenAI/Deepfake API",
+          displayLabel: "Detection Unavailable",
+          aiGeneratedScorePercent: null,
+          deepfakeScorePercent: null,
+          note: data.error?.message ? `Sightengine returned an error: ${data.error.message}` : `Sightengine returned HTTP ${response.status}.`
+        };
+      }
+      const aiScore = typeof data.type?.ai_generated === "number" ? Number((data.type.ai_generated * 100).toFixed(1)) : null;
+      const dfScore = typeof data.type?.deepfake === "number" ? Number((data.type.deepfake * 100).toFixed(1)) : null;
+      return {
+        status: aiScore !== null || dfScore !== null ? "completed" : "unavailable",
+        provider: "Sightengine GenAI/Deepfake API",
+        displayLabel: aiScore !== null || dfScore !== null ? "Detector Score Returned" : "Detection Unavailable",
+        aiGeneratedScorePercent: aiScore,
+        deepfakeScorePercent: dfScore,
+        note: "Scores returned directly by Sightengine genai/deepfake classifiers. Detector outputs can yield false positives on heavily filtered, compressed, or resized images."
+      };
+    } catch (err) {
+      console.error("Sightengine error:", err instanceof Error ? err.message : String(err));
+      return {
+        status: "unavailable",
+        provider: "Sightengine GenAI/Deepfake API",
+        displayLabel: "Detection Unavailable",
+        aiGeneratedScorePercent: null,
+        deepfakeScorePercent: null,
+        note: "Unable to reach the configured Sightengine API endpoint."
+      };
+    }
+  }
+  const hiveKey = process.env.HIVE_API_KEY?.trim();
+  if (hiveKey) {
+    try {
+      const formData = new FormData();
+      const blob = new Blob([new Uint8Array(suspicious.buffer)], { type: suspicious.mimeType });
+      formData.append("media", blob, suspicious.fileName);
+      const response = await fetch("https://api.thehive.ai/api/v2/task/sync", {
+        method: "POST",
+        headers: {
+          Authorization: `Token ${hiveKey}`
+        },
+        body: formData
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        return {
+          status: "unavailable",
+          provider: "Hive AI-Generated Image Detector",
+          displayLabel: "Detection Unavailable",
+          aiGeneratedScorePercent: null,
+          deepfakeScorePercent: null,
+          note: data.message ? `Hive returned an error: ${data.message}` : `Hive returned HTTP ${response.status}.`
+        };
+      }
+      const classes = data.status?.[0]?.response?.output?.[0]?.classes || [];
+      const aiClass = classes.find((c) => c.class === "ai_generated");
+      const aiScore = typeof aiClass?.score === "number" ? Number((aiClass.score * 100).toFixed(1)) : null;
+      return {
+        status: aiScore !== null ? "completed" : "unavailable",
+        provider: "Hive AI-Generated Image Detector",
+        displayLabel: aiScore !== null ? "Detector Score Returned" : "Detection Unavailable",
+        aiGeneratedScorePercent: aiScore,
+        deepfakeScorePercent: null,
+        note: "AI-generated class score returned by Hive Moderation API. Deepfake face-swap model is separate and unavailable via this endpoint."
+      };
+    } catch (err) {
+      console.error("Hive API error:", err instanceof Error ? err.message : String(err));
+      return {
+        status: "unavailable",
+        provider: "Hive AI-Generated Image Detector",
+        displayLabel: "Detection Unavailable",
+        aiGeneratedScorePercent: null,
+        deepfakeScorePercent: null,
+        note: "Unable to reach the configured Hive Moderation API endpoint."
+      };
+    }
+  }
+  return {
+    status: "unavailable",
+    provider: null,
+    displayLabel: "Detection Unavailable",
+    aiGeneratedScorePercent: null,
+    deepfakeScorePercent: null,
+    note: "No dedicated AI-generated image detector (SIGHTENGINE_API_USER / SIGHTENGINE_API_SECRET or HIVE_API_KEY) is configured on the server. No probability score is fabricated."
+  };
+}
+var GEMINI_SCHEMA = {
+  type: "object",
+  properties: {
+    originalFaceCount: { type: "integer" },
+    suspiciousFaceCount: { type: "integer" },
+    originalQuality: { type: "string" },
+    suspiciousQuality: { type: "string" },
+    comparisonFeasible: { type: "boolean" },
+    feasibilityReason: { type: "string" },
+    lightingAngleNotes: { type: "string" },
+    visualComparisonNotes: { type: "array", items: { type: "string" } },
+    visualAiIndicators: { type: "array", items: { type: "string" } },
+    visualManipulationIndicators: { type: "array", items: { type: "string" } },
+    summaryNote: { type: "string" },
+    recommendedNextSteps: { type: "array", items: { type: "string" } }
+  },
+  required: [
+    "originalFaceCount",
+    "suspiciousFaceCount",
+    "originalQuality",
+    "suspiciousQuality",
+    "comparisonFeasible",
+    "feasibilityReason",
+    "lightingAngleNotes",
+    "visualComparisonNotes",
+    "visualAiIndicators",
+    "visualManipulationIndicators",
+    "summaryNote",
+    "recommendedNextSteps"
+  ]
+};
+async function runGeminiQualitativeAssessment(original, suspicious) {
+  const ai = getGeminiClient();
+  const modelName = "gemini-helium";
+  if (!ai) {
+    return {
+      status: "unavailable",
+      model: modelName,
+      originalFaceCount: null,
+      suspiciousFaceCount: null,
+      originalQuality: "Unavailable",
+      suspiciousQuality: "Unavailable",
+      comparisonFeasible: false,
+      feasibilityReason: "Server-side Gemini API key is not configured.",
+      lightingAngleNotes: "",
+      visualComparisonNotes: [],
+      visualAiIndicators: [],
+      visualManipulationIndicators: [],
+      summaryNote: "Qualitative visual inspection is unavailable because GEMINI_API_KEY is not configured.",
+      recommendedNextSteps: [],
+      errorNote: "Detection Unavailable: GEMINI_API_KEY is not configured on the server."
+    };
+  }
+  const systemInstruction = `You are a cautious, neutral digital safety image-inspection assistant supporting a Photo Misuse Investigation workflow.
+CRITICAL RULES:
+1. NEVER identify, name, guess, or reveal the identity of any person shown in either photograph.
+2. NEVER output numeric similarity percentages, AI-generation probabilities, confidence percentages, or definitive "real"/"fake"/"same person"/"different person" verdicts.
+3. You are a general vision-language model, NOT a dedicated biometric facial-embedding matcher or calibrated deepfake detector. Describe only directly observable visual quality, face counts, pose/angle/lighting differences, occlusion, and concrete visual artifacts.
+4. Keep every observation calm, factual, non-accusatory, and concise (1 sentence per bullet).
+5. Image 1 is the user's ORIGINAL/REFERENCE photograph. Image 2 is the SUSPICIOUS photograph.
+6. Evaluate both images for face count, visibility/quality (blur, low light, cropping, occlusion), and whether visual comparison is feasible.
+7. Independently inspect Image 2 (SUSPICIOUS) for observable visual cues commonly associated with AI synthesis (e.g., warped geometry, hand/ear/eye irregularities, unnatural skin texture smoothing, garbled text) and manipulation/compositing (e.g., abrupt halo edges around head/hair, mismatched lighting direction/shadows, inconsistent grain/sharpness between foreground and background). If none are clearly observable, say so cleanly in the array.
+8. Never mention RGB pixel difference numbers as AI-generation evidence.`;
+  try {
+    const interaction = await ai.interactions.create({
+      model: modelName,
+      store: false,
+      system_instruction: systemInstruction,
+      generation_config: { thinking_level: "low" },
+      input: [
+        { type: "text", text: "IMAGE 1 (ORIGINAL / REFERENCE PHOTOGRAPH):" },
+        { type: "image", mime_type: original.mimeType, data: original.base64 },
+        { type: "text", text: "IMAGE 2 (SUSPICIOUS PHOTOGRAPH):" },
+        { type: "image", mime_type: suspicious.mimeType, data: suspicious.base64 },
+        {
+          type: "text",
+          text: "Return the structured JSON qualitative assessment comparing face visibility/quality across both images and noting any observable AI-generation or manipulation cues in Image 2. Do not fabricate scores, percentages, or identities."
+        }
+      ],
+      response_format: {
+        type: "text",
+        mime_type: "application/json",
+        schema: GEMINI_SCHEMA
+      }
+    });
+    const text = interaction.output_text?.trim();
+    if (!text) {
+      throw new Error("Model returned an empty structured response.");
+    }
+    const parsed = JSON.parse(text);
+    const toStringArray = (val, max = 8) => Array.isArray(val) ? val.map((v) => String(v || "").trim()).filter(Boolean).slice(0, max).map((s) => s.slice(0, 400)) : [];
+    return {
+      status: "completed",
+      model: modelName,
+      originalFaceCount: typeof parsed.originalFaceCount === "number" && Number.isFinite(parsed.originalFaceCount) ? Math.max(0, Math.round(parsed.originalFaceCount)) : null,
+      suspiciousFaceCount: typeof parsed.suspiciousFaceCount === "number" && Number.isFinite(parsed.suspiciousFaceCount) ? Math.max(0, Math.round(parsed.suspiciousFaceCount)) : null,
+      originalQuality: String(parsed.originalQuality || "Reviewed").slice(0, 300),
+      suspiciousQuality: String(parsed.suspiciousQuality || "Reviewed").slice(0, 300),
+      comparisonFeasible: Boolean(parsed.comparisonFeasible),
+      feasibilityReason: String(parsed.feasibilityReason || "").slice(0, 500),
+      lightingAngleNotes: String(parsed.lightingAngleNotes || "").slice(0, 500),
+      visualComparisonNotes: toStringArray(parsed.visualComparisonNotes),
+      visualAiIndicators: toStringArray(parsed.visualAiIndicators),
+      visualManipulationIndicators: toStringArray(parsed.visualManipulationIndicators),
+      summaryNote: String(parsed.summaryNote || "").slice(0, 800),
+      recommendedNextSteps: toStringArray(parsed.recommendedNextSteps)
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("Gemini investigation error:", message);
+    return {
+      status: "unavailable",
+      model: modelName,
+      originalFaceCount: null,
+      suspiciousFaceCount: null,
+      originalQuality: "Unavailable",
+      suspiciousQuality: "Unavailable",
+      comparisonFeasible: false,
+      feasibilityReason: "Qualitative visual inspection could not be completed.",
+      lightingAngleNotes: "",
+      visualComparisonNotes: [],
+      visualAiIndicators: [],
+      visualManipulationIndicators: [],
+      summaryNote: "Server-side visual inspection returned an error; no findings were fabricated.",
+      recommendedNextSteps: [],
+      errorNote: `Detection Unavailable: ${message.slice(0, 200)}`
+    };
+  }
+}
+async function createServer() {
+  const app = express();
+  app.set("trust proxy", 1);
+  app.use("/api/investigation/analyze", express.json({ limit: "30mb" }));
+  app.use(express.json({ limit: "1mb" }));
+  app.get("/api/investigation/capabilities", (_req, res) => {
+    const hasFacepp = Boolean(process.env.FACEPP_API_KEY?.trim() && process.env.FACEPP_API_SECRET?.trim());
+    const hasSightengine = Boolean(
+      process.env.SIGHTENGINE_API_USER?.trim() && process.env.SIGHTENGINE_API_SECRET?.trim()
+    );
+    const hasHive = Boolean(process.env.HIVE_API_KEY?.trim());
+    const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+    res.json({
+      dedicatedFaceModelConfigured: hasFacepp,
+      faceProviderName: hasFacepp ? "Face++ Compare API (v3)" : null,
+      dedicatedAiDetectorConfigured: hasSightengine || hasHive,
+      aiDetectorProviderName: hasSightengine ? "Sightengine GenAI/Deepfake API" : hasHive ? "Hive AI-Generated Image Detector" : null,
+      deepfakeModelConfigured: hasSightengine,
+      geminiVisionAvailable: hasGemini,
+      metadataParserAvailable: true,
+      serverStoragePolicy: "in_memory_only_no_retention",
+      modelTrainingPolicy: "never_used_for_training"
+    });
+  });
+  app.post(
+    "/api/investigation/analyze",
+    verifyFirebaseBearerToken,
+    async (req, res) => {
+      const uid = req.caller?.uid;
+      if (!uid || !checkRateLimit(uid)) {
+        res.status(429).json({
+          error: "Too many investigation requests. Please wait a few minutes and try again."
+        });
+        return;
+      }
+      const body = req.body;
+      if (body?.consentGranted !== true) {
+        res.status(400).json({
+          error: "Explicit user consent is required before private photographs can be processed on the server."
+        });
+        return;
+      }
+      let originalImage;
+      let suspiciousImage;
+      try {
+        originalImage = validateImageInput(body.originalImage, "original");
+        suspiciousImage = validateImageInput(body.suspiciousImage, "suspicious");
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : "Invalid image upload payload."
+        });
+        return;
+      }
+      const [originalMetadata, suspiciousMetadata, dedicatedFace, dedicatedAi, geminiVisual] = await Promise.all([
+        inspectMetadataBuffer(originalImage),
+        inspectMetadataBuffer(suspiciousImage),
+        runDedicatedFaceMatching(originalImage, suspiciousImage),
+        runDedicatedAiDetection(suspiciousImage),
+        runGeminiQualitativeAssessment(originalImage, suspiciousImage)
+      ]);
+      res.json({
+        analyzedAt: (/* @__PURE__ */ new Date()).toISOString(),
+        exactBinaryMatch: originalMetadata.sha256 === suspiciousMetadata.sha256,
+        originalMetadata,
+        suspiciousMetadata,
+        dedicatedFace,
+        dedicatedAi,
+        geminiVisual,
+        privacyGuarantee: {
+          serverDiskStored: false,
+          geminiStoreEnabled: false,
+          usedForTraining: false
+        }
+      });
+    }
+  );
+  const isProd = process.env.NODE_ENV === "production";
+  if (!isProd) {
+    const { createServer: createViteServer } = await import("vite");
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: "spa"
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), "dist");
+    app.use(express.static(distDir));
+    app.get(/^(?!\/api\/).*/, (_req, res) => {
+      res.sendFile(path.join(distDir, "index.html"));
+    });
+  }
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`TRINETRA server listening on http://localhost:${PORT}`);
+  });
+}
+void createServer();

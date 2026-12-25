@@ -25,6 +25,7 @@ import {
   EvidenceItem,
   ForensicReport,
   IncidentRecord,
+  PhotoMisuseInvestigation,
   UserProfile,
   UserSettings,
 } from '../types/trinetra';
@@ -38,6 +39,7 @@ interface WorkspaceContextValue {
   reports: ForensicReport[];
   evidence: EvidenceItem[];
   incidents: IncidentRecord[];
+  investigations: PhotoMisuseInvestigation[];
   signInWithGoogle: () => Promise<User>;
   enterStage1Preview: (customIdentity?: { displayName?: string; email?: string }) => void;
   signOutStage1: () => Promise<void>;
@@ -47,6 +49,8 @@ interface WorkspaceContextValue {
   deleteEvidence: (id: string) => void;
   addIncident: (record: IncidentRecord) => void;
   deleteIncident: (id: string) => void;
+  addInvestigation: (investigation: PhotoMisuseInvestigation) => void;
+  deleteInvestigation: (id: string) => void;
   updateProfile: (patch: Partial<UserProfile>) => void;
   updateSettings: (patch: Partial<UserSettings>) => void;
   clearAllLocalData: () => Promise<void>;
@@ -59,6 +63,7 @@ const STORAGE_KEYS = {
   reports: 'trinetra_s1_reports',
   evidence: 'trinetra_s1_evidence',
   incidents: 'trinetra_s1_incidents',
+  investigations: 'trinetra_s1_investigations',
 };
 
 const DEFAULT_PROFILE: UserProfile = {
@@ -120,6 +125,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   );
   const [incidents, setIncidents] = useState<IncidentRecord[]>(() =>
     readStorage<IncidentRecord[]>(STORAGE_KEYS.incidents, [])
+  );
+  const [investigations, setInvestigations] = useState<PhotoMisuseInvestigation[]>(() =>
+    readStorage<PhotoMisuseInvestigation[]>(STORAGE_KEYS.investigations, [])
   );
 
   // Sync Firebase Auth state & load private Firestore workspace
@@ -216,8 +224,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         const reportsPath = `users/${user.uid}/reports`;
         const evidencePath = `users/${user.uid}/evidence`;
         const incidentsPath = `users/${user.uid}/incidents`;
+        const investigationsPath = `users/${user.uid}/investigations`;
 
-        const [reportsSnap, evidenceSnap, incidentsSnap] = await Promise.all([
+        const [reportsSnap, evidenceSnap, incidentsSnap, investigationsSnap] = await Promise.all([
           getDocs(
             query(collection(db, reportsPath), where('ownerUid', '==', user.uid), limit(50))
           ).catch((err) => handleFirestoreError(err, OperationType.LIST, reportsPath)),
@@ -227,6 +236,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           getDocs(
             query(collection(db, incidentsPath), where('ownerUid', '==', user.uid), limit(50))
           ).catch((err) => handleFirestoreError(err, OperationType.LIST, incidentsPath)),
+          getDocs(
+            query(collection(db, investigationsPath), where('ownerUid', '==', user.uid), limit(50))
+          ).catch((err) => handleFirestoreError(err, OperationType.LIST, investigationsPath)),
         ]);
 
         const loadedReports: ForensicReport[] = reportsSnap.docs
@@ -303,9 +315,106 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           })
           .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
+        const loadedInvestigations: PhotoMisuseInvestigation[] = investigationsSnap.docs
+          .map((d) => {
+            const data = d.data();
+            const faceSimilarityScore =
+              typeof data.faceSimilarityScore === 'number' ? data.faceSimilarityScore : null;
+            const aiGeneratedScorePercent =
+              typeof data.aiGeneratedScorePercent === 'number'
+                ? data.aiGeneratedScorePercent
+                : null;
+            const deepfakeScorePercent =
+              typeof data.deepfakeScorePercent === 'number' ? data.deepfakeScorePercent : null;
+
+            return {
+              id: String(data.id || d.id),
+              title: String(data.title || 'Photo Misuse Investigation'),
+              createdAt: timestampToIso(data.createdAt),
+              originalFileName: String(data.originalFileName || ''),
+              originalSha256: String(data.originalSha256 || ''),
+              suspiciousFileName: String(data.suspiciousFileName || ''),
+              suspiciousSha256: String(data.suspiciousSha256 || ''),
+              exactBinaryMatch: Boolean(data.exactBinaryMatch),
+              aspectRatioMismatch: false,
+              ephemeralMediaOnly: true,
+              faceSimilarity: {
+                status: (data.faceStatus === 'completed' ? 'completed' : 'unavailable') as
+                  | 'completed'
+                  | 'unavailable',
+                displayLabel: String(data.faceDisplayLabel || 'Detection Unavailable'),
+                provider: String(data.faceProvider || 'None configured'),
+                similarityScore: faceSimilarityScore,
+                thresholds: null,
+                originalFacesDetected: null,
+                suspiciousFacesDetected: null,
+                qualityAssessment: {
+                  originalQuality: 'Saved summary only (raw photos not stored in cloud)',
+                  suspiciousQuality: 'Saved summary only (raw photos not stored in cloud)',
+                  lightingAngleNotes: '',
+                  comparisonFeasible: null,
+                  feasibilityReason: '',
+                },
+                visualNotes: Array.isArray(data.visualNotes) ? data.visualNotes.map(String) : [],
+                summary: String(data.faceSummary || ''),
+              },
+              aiGeneration: {
+                status: (data.aiStatus === 'completed' ? 'completed' : 'unavailable') as
+                  | 'completed'
+                  | 'unavailable',
+                displayLabel: String(data.aiDisplayLabel || 'Detection Unavailable'),
+                provider: String(data.aiProvider || 'None configured'),
+                aiGeneratedScorePercent,
+                qualitativeIndicators: Array.isArray(data.aiIndicators)
+                  ? data.aiIndicators.map(String)
+                  : [],
+                summary: String(data.aiSummary || ''),
+              },
+              manipulation: {
+                status: (deepfakeScorePercent !== null ? 'completed' : 'unavailable') as
+                  | 'completed'
+                  | 'unavailable',
+                displayLabel:
+                  deepfakeScorePercent !== null ? 'Detector Score Returned' : 'Detection Unavailable',
+                provider: String(data.aiProvider || 'None configured'),
+                deepfakeScorePercent,
+                elaMeanResidual: Number(data.elaMeanResidual || 0),
+                elaMaxResidual: 0,
+                qualitativeIndicators: Array.isArray(data.manipulationIndicators)
+                  ? data.manipulationIndicators.map(String)
+                  : [],
+                summary:
+                  'Loaded from saved structured record. Re-upload photographs to regenerate the visual ELA heatmap.',
+              },
+              pixelComparison: {
+                meanRgbDifferencePercent: Number(data.pixelMeanDiffPercent || 0),
+                changedRegionRatioPercent: Number(data.pixelChangedRegionPercent || 0),
+                note: 'RGB difference percentages measure pixel changes only and are never interpreted as AI-generation probability.',
+              },
+              metadataFindings: {
+                anomalyCount: Number(data.metadataAnomalyCount || 0),
+                c2paDetected: Boolean(data.c2paDetected),
+                findingsSummary: Array.isArray(data.metadataFindings)
+                  ? data.metadataFindings.map(String)
+                  : [],
+              },
+              evidenceRegions: {
+                regions: [],
+                regionsSummary: Array.isArray(data.highlightedRegionsSummary)
+                  ? data.highlightedRegionsSummary.map(String)
+                  : [],
+              },
+              overallSummary: String(data.overallSummary || ''),
+              limitations: Array.isArray(data.limitations) ? data.limitations.map(String) : [],
+              nextSteps: Array.isArray(data.nextSteps) ? data.nextSteps.map(String) : [],
+            };
+          })
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
         setReports(loadedReports);
         setEvidence(loadedEvidence);
         setIncidents(loadedIncidents);
+        setInvestigations(loadedInvestigations);
         setIsStage1SessionActive(true);
       } catch (err) {
         console.error('Failed to initialize Firebase workspace:', err);
@@ -375,6 +484,31 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     }
   }, [authReady, incidents, firebaseUser]);
 
+  useEffect(() => {
+    if (!authReady || firebaseUser) return;
+    try {
+      // Strip image data URLs and preview object URLs before saving to browser storage
+      const sanitized = investigations.map((inv) => ({
+        ...inv,
+        ephemeralMediaOnly: true,
+        manipulation: { ...inv.manipulation, elaHeatmapDataUrl: undefined },
+        pixelComparison: {
+          ...inv.pixelComparison,
+          diffHeatmapDataUrl: undefined,
+          annotatedDiffDataUrl: undefined,
+        },
+        evidenceRegions: {
+          ...inv.evidenceRegions,
+          originalPreviewUrl: undefined,
+          suspiciousPreviewUrl: undefined,
+        },
+      }));
+      localStorage.setItem(STORAGE_KEYS.investigations, JSON.stringify(sanitized));
+    } catch {
+      // Ignore quota errors
+    }
+  }, [authReady, investigations, firebaseUser]);
+
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       authReady,
@@ -385,6 +519,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       reports,
       evidence,
       incidents,
+      investigations,
       signInWithGoogle: async () => {
         const credential = await signInWithPopup(auth, googleProvider);
         const signedInUser = credential.user;
@@ -423,6 +558,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setReports([]);
         setEvidence([]);
         setIncidents([]);
+        setInvestigations([]);
         try {
           localStorage.removeItem(STORAGE_KEYS.session);
         } catch {
@@ -554,6 +690,109 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           );
         }
       },
+      addInvestigation: (investigation) => {
+        setInvestigations((prev) => [investigation, ...prev]);
+
+        const uid = auth.currentUser?.uid;
+        if (uid) {
+          const path = `users/${uid}/investigations/${investigation.id}`;
+          const validSha = (s: string) =>
+            /^[a-f0-9]{64}$/.test(s.toLowerCase()) ? s.toLowerCase() : '0'.repeat(64);
+          const clampList = (arr: string[], max = 12) =>
+            arr.slice(0, max).map((s) => s.slice(0, 1000));
+
+          const payload: Record<string, unknown> = {
+            id: investigation.id.slice(0, 128),
+            ownerUid: uid,
+            title: investigation.title.slice(0, 240),
+            originalFileName: investigation.originalFileName.slice(0, 260),
+            originalSha256: validSha(investigation.originalSha256),
+            suspiciousFileName: investigation.suspiciousFileName.slice(0, 260),
+            suspiciousSha256: validSha(investigation.suspiciousSha256),
+            exactBinaryMatch: Boolean(investigation.exactBinaryMatch),
+            faceStatus: investigation.faceSimilarity.status,
+            faceDisplayLabel: investigation.faceSimilarity.displayLabel.slice(0, 120),
+            faceProvider: investigation.faceSimilarity.provider.slice(0, 120),
+            ...(typeof investigation.faceSimilarity.similarityScore === 'number'
+              ? {
+                  faceSimilarityScore: Math.max(
+                    0,
+                    Math.min(100, investigation.faceSimilarity.similarityScore)
+                  ),
+                }
+              : {}),
+            faceSummary: (investigation.faceSimilarity.summary || 'Face assessment recorded.').slice(
+              0,
+              1200
+            ),
+            aiStatus: investigation.aiGeneration.status,
+            aiDisplayLabel: investigation.aiGeneration.displayLabel.slice(0, 120),
+            aiProvider: investigation.aiGeneration.provider.slice(0, 120),
+            ...(typeof investigation.aiGeneration.aiGeneratedScorePercent === 'number'
+              ? {
+                  aiGeneratedScorePercent: Math.max(
+                    0,
+                    Math.min(100, investigation.aiGeneration.aiGeneratedScorePercent)
+                  ),
+                }
+              : {}),
+            ...(typeof investigation.manipulation.deepfakeScorePercent === 'number'
+              ? {
+                  deepfakeScorePercent: Math.max(
+                    0,
+                    Math.min(100, investigation.manipulation.deepfakeScorePercent)
+                  ),
+                }
+              : {}),
+            aiSummary: (investigation.aiGeneration.summary || 'AI detection check recorded.').slice(
+              0,
+              1200
+            ),
+            pixelMeanDiffPercent: Math.max(
+              0,
+              Math.min(100, investigation.pixelComparison.meanRgbDifferencePercent)
+            ),
+            pixelChangedRegionPercent: Math.max(
+              0,
+              Math.min(100, investigation.pixelComparison.changedRegionRatioPercent)
+            ),
+            highlightedRegionsCount: Math.max(
+              0,
+              Math.round(investigation.evidenceRegions.regions.length)
+            ),
+            elaMeanResidual: Math.max(0, investigation.manipulation.elaMeanResidual),
+            metadataAnomalyCount: Math.max(
+              0,
+              Math.round(investigation.metadataFindings.anomalyCount)
+            ),
+            c2paDetected: Boolean(investigation.metadataFindings.c2paDetected),
+            visualNotes: clampList(investigation.faceSimilarity.visualNotes),
+            aiIndicators: clampList(investigation.aiGeneration.qualitativeIndicators),
+            manipulationIndicators: clampList(investigation.manipulation.qualitativeIndicators),
+            metadataFindings: clampList(investigation.metadataFindings.findingsSummary, 16),
+            highlightedRegionsSummary: clampList(investigation.evidenceRegions.regionsSummary),
+            overallSummary: (
+              investigation.overallSummary || 'Investigation report recorded.'
+            ).slice(0, 2000),
+            limitations: clampList(investigation.limitations),
+            nextSteps: clampList(investigation.nextSteps),
+            createdAt: serverTimestamp(),
+          };
+          void setDoc(doc(db, 'users', uid, 'investigations', investigation.id), payload).catch(
+            (err) => handleFirestoreError(err, OperationType.CREATE, path)
+          );
+        }
+      },
+      deleteInvestigation: (id) => {
+        setInvestigations((prev) => prev.filter((item) => item.id !== id));
+        const uid = auth.currentUser?.uid;
+        if (uid) {
+          const path = `users/${uid}/investigations/${id}`;
+          void deleteDoc(doc(db, 'users', uid, 'investigations', id)).catch((err) =>
+            handleFirestoreError(err, OperationType.DELETE, path)
+          );
+        }
+      },
       updateProfile: (patch) => {
         setProfile((prev) => {
           const next = { ...prev, ...patch };
@@ -589,7 +828,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       clearAllLocalData: async () => {
         const uid = auth.currentUser?.uid;
         if (uid) {
-          const subcollections = ['reports', 'evidence', 'incidents'] as const;
+          const subcollections = ['reports', 'evidence', 'incidents', 'investigations'] as const;
           for (const sub of subcollections) {
             const colPath = `users/${uid}/${sub}`;
             const snap = await getDocs(
@@ -609,16 +848,28 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setReports([]);
         setEvidence([]);
         setIncidents([]);
+        setInvestigations([]);
         setProfile(DEFAULT_PROFILE);
         setSettings(DEFAULT_SETTINGS);
         Object.values(STORAGE_KEYS).forEach((k) => localStorage.removeItem(k));
         if (auth.currentUser) {
           await firebaseSignOut(auth);
         }
+        setFirebaseUser(null);
         setIsStage1SessionActive(false);
       },
     }),
-    [authReady, firebaseUser, isStage1SessionActive, profile, settings, reports, evidence, incidents]
+    [
+      authReady,
+      firebaseUser,
+      isStage1SessionActive,
+      profile,
+      settings,
+      reports,
+      evidence,
+      incidents,
+      investigations,
+    ]
   );
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
