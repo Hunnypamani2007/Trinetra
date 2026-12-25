@@ -180,6 +180,13 @@ async function verifyFirebaseBearerToken(
       return;
     }
 
+    if (payload.email_verified !== true) {
+      res.status(403).json({
+        error: 'Verified Google email address is required to run server-side analysis.',
+      });
+      return;
+    }
+
     req.caller = {
       uid: payload.sub,
       email: typeof payload.email === 'string' ? payload.email : undefined,
@@ -565,7 +572,7 @@ async function runDedicatedFaceMatching(
       signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
-    const data = (await response.json()) as {
+    const data = (await response.json().catch(() => ({}))) as {
       confidence?: number;
       thresholds?: { '1e-3'?: number; '1e-4'?: number; '1e-5'?: number };
       faces1?: unknown[];
@@ -590,7 +597,13 @@ async function runDedicatedFaceMatching(
 
     const faces1Count = Array.isArray(data.faces1) ? data.faces1.length : 0;
     const faces2Count = Array.isArray(data.faces2) ? data.faces2.length : 0;
-    const hasScore = typeof data.confidence === 'number' && Number.isFinite(data.confidence);
+    const hasScore =
+      typeof data.confidence === 'number' &&
+      Number.isFinite(data.confidence) &&
+      data.confidence >= 0 &&
+      data.confidence <= 100 &&
+      faces1Count > 0 &&
+      faces2Count > 0;
 
     let note =
       'Facial embedding similarity score produced by Face++ Compare API (v3). Similarity scores indicate visual/biometric likeness only and never confirm legal identity.';
@@ -642,6 +655,50 @@ interface DedicatedAiDetectorResult {
   note: string;
 }
 
+type ImageVerdict = 'ai_generated' | 'likely_real' | 'inconclusive';
+
+function getMissingDetectorEnvVars() {
+  const sightengine: string[] = [];
+  if (!process.env.SIGHTENGINE_API_USER?.trim()) sightengine.push('SIGHTENGINE_API_USER');
+  if (!process.env.SIGHTENGINE_API_SECRET?.trim()) sightengine.push('SIGHTENGINE_API_SECRET');
+
+  const facepp: string[] = [];
+  if (!process.env.FACEPP_API_KEY?.trim()) facepp.push('FACEPP_API_KEY');
+  if (!process.env.FACEPP_API_SECRET?.trim()) facepp.push('FACEPP_API_SECRET');
+
+  return { sightengine, facepp };
+}
+
+function normalizeUnitScoreToPercent(raw: unknown): number | null {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0 || raw > 1) {
+    return null;
+  }
+  return Number((raw * 100).toFixed(1));
+}
+
+function computeImageVerdict(dedicatedAi: DedicatedAiDetectorResult): {
+  verdict: ImageVerdict;
+  verdictLabel: 'AI-Generated' | 'Likely Real' | 'Inconclusive';
+} {
+  const aiScore = dedicatedAi.aiGeneratedScorePercent;
+  const dfScore = dedicatedAi.deepfakeScorePercent;
+
+  if (dedicatedAi.status !== 'completed' || (aiScore === null && dfScore === null)) {
+    return { verdict: 'inconclusive', verdictLabel: 'Inconclusive' };
+  }
+  if ((aiScore !== null && aiScore >= 70) || (dfScore !== null && dfScore >= 70)) {
+    return { verdict: 'ai_generated', verdictLabel: 'AI-Generated' };
+  }
+  if (
+    aiScore !== null &&
+    aiScore < 30 &&
+    (dfScore === null || dfScore < 30)
+  ) {
+    return { verdict: 'likely_real', verdictLabel: 'Likely Real' };
+  }
+  return { verdict: 'inconclusive', verdictLabel: 'Inconclusive' };
+}
+
 async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<DedicatedAiDetectorResult> {
   const seUser = process.env.SIGHTENGINE_API_USER?.trim();
   const seSecret = process.env.SIGHTENGINE_API_SECRET?.trim();
@@ -661,7 +718,7 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
 
-      const data = (await response.json()) as {
+      const data = (await response.json().catch(() => ({}))) as {
         status?: string;
         type?: { ai_generated?: number; deepfake?: number };
         error?: { message?: string };
@@ -680,14 +737,8 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
         };
       }
 
-      const aiScore =
-        typeof data.type?.ai_generated === 'number'
-          ? Number((data.type.ai_generated * 100).toFixed(1))
-          : null;
-      const dfScore =
-        typeof data.type?.deepfake === 'number'
-          ? Number((data.type.deepfake * 100).toFixed(1))
-          : null;
+      const aiScore = normalizeUnitScoreToPercent(data.type?.ai_generated);
+      const dfScore = normalizeUnitScoreToPercent(data.type?.deepfake);
 
       return {
         status: aiScore !== null || dfScore !== null ? 'completed' : 'unavailable',
@@ -726,7 +777,7 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
         signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
 
-      const data = (await response.json()) as {
+      const data = (await response.json().catch(() => ({}))) as {
         status?: Array<{
           response?: {
             output?: Array<{
@@ -750,8 +801,7 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
 
       const classes = data.status?.[0]?.response?.output?.[0]?.classes || [];
       const aiClass = classes.find((c) => c.class === 'ai_generated');
-      const aiScore =
-        typeof aiClass?.score === 'number' ? Number((aiClass.score * 100).toFixed(1)) : null;
+      const aiScore = normalizeUnitScoreToPercent(aiClass?.score);
 
       return {
         status: aiScore !== null ? 'completed' : 'unavailable',
@@ -780,7 +830,7 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
     displayLabel: 'Not Available',
     aiGeneratedScorePercent: null,
     deepfakeScorePercent: null,
-    note: 'Not Available: No dedicated AI-generated image detector (SIGHTENGINE_API_USER / SIGHTENGINE_API_SECRET or HIVE_API_KEY) is configured on the server. No probability score is fabricated.',
+    note: 'Not Available: Configure SIGHTENGINE_API_USER and SIGHTENGINE_API_SECRET (or HIVE_API_KEY) on the server to enable real AI-generated and deepfake detection. No score is fabricated.',
   };
 }
 
@@ -1021,20 +1071,81 @@ CRITICAL RULES:
   }
 }
 
+// ---------- Gemini Plain-English Explanation for Module 1 Single Image ----------
+async function runGeminiSimpleImageExplanation(
+  metadata: ExtractedMetadata,
+  dedicatedAi: DedicatedAiDetectorResult,
+  verdictLabel: string
+): Promise<string> {
+  const fallback =
+    dedicatedAi.status === 'completed'
+      ? `The configured detector (${dedicatedAi.provider}) reported ${verdictLabel}. Treat automated scores as estimates alongside file metadata and source verification.`
+      : 'Dedicated AI-generated and deepfake detection is currently unavailable because server detector credentials are not configured. File metadata and SHA-256 checks completed cleanly.';
+
+  const ai = getGeminiClient();
+  if (!ai) return fallback;
+
+  try {
+    const context = JSON.stringify({
+      verdictLabel,
+      detector: {
+        status: dedicatedAi.displayLabel,
+        provider: dedicatedAi.provider || 'Not configured',
+        aiGeneratedScorePercent: dedicatedAi.aiGeneratedScorePercent,
+        deepfakeScorePercent: dedicatedAi.deepfakeScorePercent,
+      },
+      metadata: {
+        mimeType: metadata.mimeType,
+        c2paMarkerDetected: metadata.c2paMarkerDetected,
+        anomalies: metadata.anomalies,
+        aiToolKeywordsFound: metadata.aiToolKeywordsFound,
+      },
+    });
+
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction:
+          'Write 2 short, calm, plain-English sentences explaining ONLY the executed detector and metadata results provided. Never invent scores, percentages, or claim an image is definitely authentic or definitely fake.',
+        generation_config: { thinking_level: 'low' },
+        input: `ACTUAL RESULTS:\n${context}\nSummarize what this means in simple English for a non-technical user.`,
+      }),
+      GEMINI_TIMEOUT_MS,
+      'Gemini plain-English explanation'
+    );
+
+    const text = interaction.output_text?.trim();
+    return text ? text.slice(0, 600) : fallback;
+  } catch (err) {
+    console.error('Gemini simple explanation error:', err instanceof Error ? err.message : String(err));
+    return fallback;
+  }
+}
+
+function enforceRateLimit(req: AuthenticatedRequest, res: Response, next: NextFunction) {
+  const uid = req.caller?.uid;
+  if (!uid || !checkRateLimit(uid)) {
+    res.status(429).json({
+      error: 'Too many analysis requests. Please wait a few minutes and try again.',
+    });
+    return;
+  }
+  next();
+}
+
 // ---------- Express App Setup ----------
 async function createServer() {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Small default JSON limit for ordinary API routes
-  app.use('/api/investigation/analyze', express.json({ limit: '30mb' }));
-  app.use(express.json({ limit: '1mb' }));
+  // Small global limit; large image JSON bodies are ONLY parsed after auth & rate limiting pass
+  app.use('/api/investigation/capabilities', express.json({ limit: '16kb' }));
 
   app.get('/api/investigation/capabilities', (_req, res) => {
-    const hasFacepp = Boolean(process.env.FACEPP_API_KEY?.trim() && process.env.FACEPP_API_SECRET?.trim());
-    const hasSightengine = Boolean(
-      process.env.SIGHTENGINE_API_USER?.trim() && process.env.SIGHTENGINE_API_SECRET?.trim()
-    );
+    const missingEnvVars = getMissingDetectorEnvVars();
+    const hasFacepp = missingEnvVars.facepp.length === 0;
+    const hasSightengine = missingEnvVars.sightengine.length === 0;
     const hasHive = Boolean(process.env.HIVE_API_KEY?.trim());
     const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
 
@@ -1052,21 +1163,76 @@ async function createServer() {
       metadataParserAvailable: true,
       serverStoragePolicy: 'in_memory_only_no_retention',
       modelTrainingPolicy: 'never_used_for_training',
+      missingEnvVars,
     });
   });
 
+  // Module 1: Authenticated Single-Image Real AI/Deepfake Detection
   app.post(
-    '/api/investigation/analyze',
+    '/api/media/analyze-image',
     verifyFirebaseBearerToken,
+    enforceRateLimit,
+    express.json({ limit: '16mb' }),
     async (req: AuthenticatedRequest, res: Response) => {
-      const uid = req.caller?.uid;
-      if (!uid || !checkRateLimit(uid)) {
-        res.status(429).json({
-          error: 'Too many investigation requests. Please wait a few minutes and try again.',
+      const body = req.body as {
+        consentGranted?: unknown;
+        image?: unknown;
+      };
+
+      if (body?.consentGranted !== true) {
+        res.status(400).json({
+          error:
+            'Explicit user consent is required before sending an image to server-side detection services.',
         });
         return;
       }
 
+      let decoded: DecodedImage;
+      try {
+        decoded = validateImageInput(body.image, 'image');
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Invalid image upload payload.',
+        });
+        return;
+      }
+
+      const [metadata, dedicatedAi] = await Promise.all([
+        inspectMetadataBuffer(decoded),
+        runDedicatedAiDetection(decoded),
+      ]);
+
+      const { verdict, verdictLabel } = computeImageVerdict(dedicatedAi);
+      const simpleExplanation = await runGeminiSimpleImageExplanation(
+        metadata,
+        dedicatedAi,
+        verdictLabel
+      );
+
+      res.json({
+        analyzedAt: new Date().toISOString(),
+        verdict,
+        verdictLabel,
+        dedicatedAi,
+        metadata,
+        simpleExplanation,
+        missingEnvVars: getMissingDetectorEnvVars().sightengine,
+        privacyGuarantee: {
+          serverDiskStored: false,
+          geminiStoreEnabled: false,
+          usedForTraining: false,
+        },
+      });
+    }
+  );
+
+  // Module 2: Authenticated Photo Misuse Investigation (auth BEFORE 30 MB body parsing)
+  app.post(
+    '/api/investigation/analyze',
+    verifyFirebaseBearerToken,
+    enforceRateLimit,
+    express.json({ limit: '30mb' }),
+    async (req: AuthenticatedRequest, res: Response) => {
       const body = req.body as {
         consentGranted?: unknown;
         originalImage?: unknown;
@@ -1077,7 +1243,7 @@ async function createServer() {
       if (body?.consentGranted !== true) {
         res.status(400).json({
           error:
-            'Explicit user consent is required before private photographs can be processed on the server.',
+            'Explicit user consent is required before private photographs can be processed on the server or external providers.',
         });
         return;
       }
@@ -1106,6 +1272,7 @@ async function createServer() {
         ]);
 
       const exactBinaryMatch = originalMetadata.sha256 === suspiciousMetadata.sha256;
+      const { verdict, verdictLabel } = computeImageVerdict(dedicatedAi);
 
       // Phase 4: Run Gemini strictly to explain the actual executed detector & forensic findings
       const geminiVisual = await runGeminiFindingsExplanation(originalImage, suspiciousImage, {
@@ -1120,11 +1287,14 @@ async function createServer() {
       res.json({
         analyzedAt: new Date().toISOString(),
         exactBinaryMatch,
+        verdict,
+        verdictLabel,
         originalMetadata,
         suspiciousMetadata,
         dedicatedFace,
         dedicatedAi,
         geminiVisual,
+        missingEnvVars: getMissingDetectorEnvVars(),
         privacyGuarantee: {
           serverDiskStored: false,
           geminiStoreEnabled: false,

@@ -3,8 +3,12 @@ import { Link } from 'react-router-dom';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Download,
   Info,
   Lock,
+  Printer,
   ShieldAlert,
   Trash2,
   Upload,
@@ -17,10 +21,11 @@ import {
   PhotoMetadataSnapshot,
   PhotoMisuseInvestigation,
 } from '../types/trinetra';
-import { formatBytes, validateMediaFile } from '../utils/mediaInspector';
+import { formatBytes, validateImageSignature, validateMediaFile } from '../utils/mediaInspector';
 import {
   analyzePixelComparisonAndRegions,
   computeErrorLevelAnalysis,
+  downloadInvestigationJson,
   inspectClientMetadata,
   readFileAsBase64,
 } from '../utils/photoForensics';
@@ -106,6 +111,7 @@ export function PersonalImageInvestigationPage() {
   const [isRunning, setIsRunning] = useState(false);
   const [activeInvestigation, setActiveInvestigation] =
     useState<PhotoMisuseInvestigation | null>(null);
+  const [showTechnicalDetails, setShowTechnicalDetails] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -152,10 +158,11 @@ export function PersonalImageInvestigationPage() {
     clearPhoto('suspect');
     setConsentGranted(false);
     setActiveInvestigation(null);
+    setShowTechnicalDetails(false);
     setStatusMessage('Uploaded photographs and temporary previews cleared from browser memory.');
   };
 
-  const handleSelect = (
+  const handleSelect = async (
     e: React.ChangeEvent<HTMLInputElement>,
     slot: 'original' | 'suspect'
   ) => {
@@ -167,6 +174,12 @@ export function PersonalImageInvestigationPage() {
     const validation = validateMediaFile(file, 'image');
     if (!validation.valid) {
       setError(validation.error || 'Unsupported image file.');
+      return;
+    }
+
+    const sig = await validateImageSignature(file);
+    if (!sig.valid) {
+      setError(sig.error || 'Invalid image file signature.');
       return;
     }
 
@@ -465,8 +478,9 @@ export function PersonalImageInvestigationPage() {
       };
 
       setActiveInvestigation(investigation);
+      setShowTechnicalDetails(false);
       addInvestigation(investigation);
-      setStatusMessage('Investigation report generated and saved to your private workspace.');
+      setStatusMessage('Investigation complete. Technical details are available below.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to complete photo investigation.');
       setStatusMessage(null);
@@ -538,17 +552,45 @@ export function PersonalImageInvestigationPage() {
         </div>
       </section>
 
-      {/* Privacy Notice */}
-      <div className="bg-[#EFF3E8] border border-[#D6E0CD] rounded-2xl p-5 flex items-start gap-3 text-xs sm:text-sm text-[#4D5D45] leading-relaxed no-print">
-        <ShieldAlert className="w-4 h-4 text-[#5B6D52] shrink-0 mt-0.5" aria-hidden="true" />
-        <p>
-          <strong className="text-[#2C1B26]">Privacy &amp; Honesty Commitment:</strong> Uploaded
-          photos are never written to disk, never saved to cloud databases, and never used for model
-          training. Unconfigured or unexecuted detectors are shown honestly as{' '}
-          <strong>Not Available</strong> or <strong>Not Executed</strong> rather than fabricating
-          scores or identities.
-        </p>
-      </div>
+      {/* Missing server credentials notice (names only, never values) */}
+      {capabilities &&
+        (!capabilities.dedicatedFaceModelConfigured ||
+          !capabilities.dedicatedAiDetectorConfigured) && (
+          <div className="bg-[#FAF1EE] border border-[#EEDEE2] rounded-2xl p-4 text-xs text-[#65525C] leading-relaxed no-print">
+            <strong className="text-[#2C1B26]">Optional External Detector Setup:</strong>{' '}
+            {!capabilities.dedicatedFaceModelConfigured && (
+              <span>
+                Face similarity requires{' '}
+                <code className="font-mono text-[11px] bg-white px-1 py-0.5 rounded border border-[#EEDEE2]">
+                  FACEPP_API_KEY
+                </code>{' '}
+                and{' '}
+                <code className="font-mono text-[11px] bg-white px-1 py-0.5 rounded border border-[#EEDEE2]">
+                  FACEPP_API_SECRET
+                </code>
+                .{' '}
+              </span>
+            )}
+            {!capabilities.dedicatedAiDetectorConfigured && (
+              <span>
+                AI/deepfake detection requires{' '}
+                <code className="font-mono text-[11px] bg-white px-1 py-0.5 rounded border border-[#EEDEE2]">
+                  SIGHTENGINE_API_USER
+                </code>{' '}
+                and{' '}
+                <code className="font-mono text-[11px] bg-white px-1 py-0.5 rounded border border-[#EEDEE2]">
+                  SIGHTENGINE_API_SECRET
+                </code>{' '}
+                (or{' '}
+                <code className="font-mono text-[11px] bg-white px-1 py-0.5 rounded border border-[#EEDEE2]">
+                  HIVE_API_KEY
+                </code>
+                ).
+              </span>
+            )}{' '}
+            Missing detectors report <strong>Not Available</strong> without fabricating scores.
+          </div>
+        )}
 
       {!isGoogleAuthenticated && (
         <div className="bg-[#FCEBF0]/65 border border-[#F0D5DF] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-[#65525C] no-print">
@@ -620,12 +662,12 @@ export function PersonalImageInvestigationPage() {
                 ? `${originalFile.name} (${formatBytes(originalFile.size)})`
                 : 'Choose original/reference photo'}
             </span>
-            <span className="text-xs text-[#65525C] mt-0.5">JPG, PNG, WEBP · Max 20 MB</span>
+            <span className="text-xs text-[#65525C] mt-0.5">JPG, PNG, WEBP · Max 10 MB</span>
             <input
               id="orig-img-input"
               type="file"
               accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-              onChange={(e) => handleSelect(e, 'original')}
+              onChange={(e) => void handleSelect(e, 'original')}
               className="sr-only"
             />
           </label>
@@ -675,12 +717,12 @@ export function PersonalImageInvestigationPage() {
                 ? `${suspectFile.name} (${formatBytes(suspectFile.size)})`
                 : 'Choose suspicious photo'}
             </span>
-            <span className="text-xs text-[#65525C] mt-0.5">JPG, PNG, WEBP · Max 20 MB</span>
+            <span className="text-xs text-[#65525C] mt-0.5">JPG, PNG, WEBP · Max 10 MB</span>
             <input
               id="susp-img-input"
               type="file"
               accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp"
-              onChange={(e) => handleSelect(e, 'suspect')}
+              onChange={(e) => void handleSelect(e, 'suspect')}
               className="sr-only"
             />
           </label>
@@ -709,8 +751,11 @@ export function PersonalImageInvestigationPage() {
             className="mt-0.5 accent-[#5B6D52]"
           />
           <span>
-            I confirm I own or have explicit permission to inspect these photographs, and I consent
-            to temporary in-memory server-side analysis (no disk storage, no model training).
+            I confirm I own or have explicit permission to inspect these photographs, understand
+            that facial similarity is not proof of identity, and consent to temporary in-memory
+            processing via our server and configured external providers (Face++ Compare API for
+            face similarity; Sightengine / Hive for AI &amp; deepfake detection). No images or face
+            embeddings are stored.
           </span>
         </label>
 
@@ -724,13 +769,129 @@ export function PersonalImageInvestigationPage() {
         </button>
       </div>
 
-      {/* Active 8-Section Investigation Report */}
+      {/* Clean Investigation Result Card (default view) */}
       {activeInvestigation && (
+        <section className="bg-white border border-[#D6E0CD] rounded-3xl p-6 sm:p-7 space-y-5 shadow-xs no-print">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-xs font-medium text-[#5B6D52]">Investigation Summary</p>
+              <h2 className="font-display text-xl sm:text-2xl font-semibold text-[#2C1B26]">
+                {activeInvestigation.suspiciousFileName}
+              </h2>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => downloadInvestigationJson(activeInvestigation)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#2C1B26] bg-[#FAF1EE] border border-[#EEDEE2] hover:bg-[#F3E5E9] rounded-full cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                Export JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowTechnicalDetails(true);
+                  setTimeout(() => window.print(), 100);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-[#5B6D52] hover:bg-[#4D5D45] rounded-full cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
+                Print / PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  deleteInvestigation(activeInvestigation.id);
+                  setActiveInvestigation(null);
+                  setShowTechnicalDetails(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#7A2E44] bg-[#FDF2F4] border border-[#E5B8C4] hover:bg-[#F9E4E9] rounded-full cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                Delete
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="p-4 rounded-2xl bg-[#EFF3E8]/70 border border-[#D6E0CD]">
+              <p className="text-xs text-[#5B6D52]">Face Similarity</p>
+              <p className="font-display text-2xl font-semibold text-[#2C1B26] tabular-nums mt-1">
+                {activeInvestigation.faceSimilarity.similarityScore !== null
+                  ? `${activeInvestigation.faceSimilarity.similarityScore}`
+                  : activeInvestigation.faceSimilarity.displayLabel}
+              </p>
+              <p className="text-[11px] text-[#4D5D45] mt-1">
+                Similarity is not proof of identity.
+              </p>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[#FCEBF0]/60 border border-[#F0D5DF]">
+              <p className="text-xs text-[#8D546B]">Suspicious Image AI Likelihood</p>
+              <p className="font-display text-2xl font-semibold text-[#2C1B26] tabular-nums mt-1">
+                {activeInvestigation.aiGeneration.aiGeneratedScorePercent !== null
+                  ? `${activeInvestigation.aiGeneration.aiGeneratedScorePercent}%`
+                  : activeInvestigation.aiGeneration.displayLabel}
+              </p>
+              <p className="text-[11px] text-[#65525C] mt-1">
+                {activeInvestigation.aiGeneration.provider}
+              </p>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[#FAF1EE]/80 border border-[#EEDEE2]">
+              <p className="text-xs text-[#8E7B84]">Manipulation / Deepfake</p>
+              <p className="font-display text-2xl font-semibold text-[#2C1B26] tabular-nums mt-1">
+                {activeInvestigation.manipulation.deepfakeScorePercent !== null
+                  ? `${activeInvestigation.manipulation.deepfakeScorePercent}%`
+                  : activeInvestigation.manipulation.displayLabel}
+              </p>
+              <p className="text-[11px] text-[#65525C] mt-1">
+                RGB diff &amp; ELA are supporting checks only.
+              </p>
+            </div>
+          </div>
+
+          <p className="text-sm text-[#65525C] leading-relaxed">
+            {activeInvestigation.overallSummary}
+          </p>
+
+          <div className="pt-2 border-t border-[#EEDEE2] flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => setShowTechnicalDetails((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-[#2C1B26] bg-[#FAF1EE] border border-[#EEDEE2] hover:bg-[#F3E5E9] rounded-full transition-colors cursor-pointer"
+            >
+              {showTechnicalDetails ? (
+                <>
+                  <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                  Hide Technical Details
+                </>
+              ) : (
+                <>
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                  View Technical Details (Pixel Diff, ELA &amp; Metadata)
+                </>
+              )}
+            </button>
+
+            <span className="text-xs font-medium text-[#5B6D52] flex items-center gap-1.5">
+              <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
+              No images or face embeddings stored
+            </span>
+          </div>
+        </section>
+      )}
+
+      {/* Collapsible Full 8-Section Technical Report */}
+      {activeInvestigation && showTechnicalDetails && (
         <InvestigationReportView
           investigation={activeInvestigation}
           onDelete={(id) => {
             deleteInvestigation(id);
             setActiveInvestigation(null);
+            setShowTechnicalDetails(false);
           }}
         />
       )}

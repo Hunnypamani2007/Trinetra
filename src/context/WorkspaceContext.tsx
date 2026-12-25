@@ -342,7 +342,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
                 status: (data.faceStatus === 'completed' ? 'completed' : 'unavailable') as
                   | 'completed'
                   | 'unavailable',
-                displayLabel: String(data.faceDisplayLabel || 'Detection Unavailable'),
+                displayLabel: String(data.faceDisplayLabel || 'Not Available'),
                 provider: String(data.faceProvider || 'None configured'),
                 similarityScore: faceSimilarityScore,
                 thresholds: null,
@@ -362,7 +362,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
                 status: (data.aiStatus === 'completed' ? 'completed' : 'unavailable') as
                   | 'completed'
                   | 'unavailable',
-                displayLabel: String(data.aiDisplayLabel || 'Detection Unavailable'),
+                displayLabel: String(data.aiDisplayLabel || 'Not Available'),
                 provider: String(data.aiProvider || 'None configured'),
                 aiGeneratedScorePercent,
                 qualitativeIndicators: Array.isArray(data.aiIndicators)
@@ -375,7 +375,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
                   | 'completed'
                   | 'unavailable',
                 displayLabel:
-                  deepfakeScorePercent !== null ? 'Detector Score Returned' : 'Detection Unavailable',
+                  deepfakeScorePercent !== null ? 'Detector Score Returned' : 'Not Available',
                 provider: String(data.aiProvider || 'None configured'),
                 deepfakeScorePercent,
                 elaMeanResidual: Number(data.elaMeanResidual || 0),

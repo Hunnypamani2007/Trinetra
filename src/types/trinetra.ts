@@ -124,6 +124,10 @@ export interface InvestigationCapabilities {
   metadataParserAvailable: boolean;
   serverStoragePolicy: string;
   modelTrainingPolicy: string;
+  missingEnvVars?: {
+    sightengine: string[];
+    facepp: string[];
+  };
 }
 
 export interface PhotoMisuseInvestigation {

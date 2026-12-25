@@ -4,7 +4,7 @@ export const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'ima
 export const ALLOWED_VIDEO_TYPES = ['video/mp4', 'video/webm', 'video/quicktime'];
 export const ALLOWED_AUDIO_TYPES = ['audio/mpeg', 'audio/wav', 'audio/ogg', 'audio/mp4', 'audio/x-m4a'];
 
-export const MAX_IMAGE_BYTES = 20 * 1024 * 1024; // 20 MB
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB (matches server upload limit)
 export const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB
 export const MAX_AUDIO_BYTES = 30 * 1024 * 1024; // 30 MB
 
@@ -14,6 +14,40 @@ export function formatBytes(bytes: number): string {
   const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   const value = bytes / Math.pow(1024, idx);
   return `${value.toFixed(idx === 0 ? 0 : 2)} ${units[idx]}`;
+}
+
+export async function validateImageSignature(file: File): Promise<{ valid: boolean; error?: string }> {
+  if (file.size < 12) {
+    return { valid: false, error: 'Selected image file is empty or corrupted.' };
+  }
+  const bytes = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  const isPng =
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a;
+  const isWebp =
+    bytes[0] === 0x52 && // R
+    bytes[1] === 0x49 && // I
+    bytes[2] === 0x46 && // F
+    bytes[3] === 0x46 && // F
+    bytes[8] === 0x57 && // W
+    bytes[9] === 0x45 && // E
+    bytes[10] === 0x42 && // B
+    bytes[11] === 0x50; // P
+
+  if (!isJpeg && !isPng && !isWebp) {
+    return {
+      valid: false,
+      error: 'File content signature does not match a valid JPEG, PNG, or WebP image.',
+    };
+  }
+  return { valid: true };
 }
 
 export function validateMediaFile(
