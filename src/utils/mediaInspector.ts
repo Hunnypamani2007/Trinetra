@@ -298,6 +298,7 @@ export function buildPreliminaryReport(
     ...extraObservations,
   ];
 
+  const isComparison = kind === 'comparison';
   const pipelineStageNote =
     kind === 'image'
       ? 'Server-side OpenCV & deepfake image detector integration (Stage 3)'
@@ -305,7 +306,7 @@ export function buildPreliminaryReport(
         ? 'Server-side FFmpeg frame extraction & temporal deepfake detector (Stage 4)'
         : kind === 'audio'
           ? 'Server-side synthetic speech & acoustic artifact detector (Stage 5)'
-          : 'Server-side forensic comparison & Gemini synthesis (Stage 6)';
+          : 'Full server-side Photo Misuse Investigation pipeline (Stage 6) is available at /womens-safety/image-investigation';
 
   return {
     id: `RPT-${Date.now().toString(36).toUpperCase()}`,
@@ -320,7 +321,9 @@ export function buildPreliminaryReport(
       'Client-side metadata and cryptographic integrity checks completed.',
       'No deepfake or AI-generation classifier was executed in Stage 1; manipulation probability is intentionally withheld rather than fabricated.',
     ],
-    detectorOutput: `Not executed in Stage 1 (${pipelineStageNote} pending).`,
+    detectorOutput: isComparison
+      ? `Not executed in this Stage 1 preliminary report (${pipelineStageNote}).`
+      : `Not executed in Stage 1 (${pipelineStageNote} pending).`,
     confidenceNote:
       'Calibrated confidence scores are only displayed when produced by a validated server-side detection model.',
     limitations: [
@@ -331,10 +334,13 @@ export function buildPreliminaryReport(
     nextSteps: [
       'Preserve the original uncropped file alongside its SHA-256 digest for chain-of-custody verification.',
       'If this media involves personal safety or harassment, store the record in the Digital Evidence Vault and document platform URLs.',
-      'Run the server-side detection pipeline once Stages 3–5 are connected, or review findings with a qualified digital forensics specialist.',
+      isComparison
+        ? 'Open Photo Misuse Investigation (/womens-safety/image-investigation) to run the Stage 6 server-side pipeline with explicit consent.'
+        : 'Run the server-side detection pipeline once Stages 3–5 are connected, or review findings with a qualified digital forensics specialist.',
     ],
-    geminiExplanationStatus:
-      'Gemini server-side structured summary route (/api/gemini/explain) activates in Stages 3–5.',
+    geminiExplanationStatus: isComparison
+      ? 'Available in Stage 6 via Photo Misuse Investigation (/api/investigation/analyze) strictly for explaining executed detector and forensic findings.'
+      : 'Gemini server-side structured summary route (/api/gemini/explain) activates in Stages 3–5.',
   };
 }
 

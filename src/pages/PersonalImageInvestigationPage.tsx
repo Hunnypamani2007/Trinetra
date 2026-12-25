@@ -233,6 +233,13 @@ export function PersonalImageInvestigationPage() {
                 consentGranted: true,
                 originalImage: origB64,
                 suspiciousImage: suspB64,
+                clientForensics: {
+                  meanRgbDifferencePercent: pixelRes.meanRgbDifferencePercent,
+                  changedRegionRatioPercent: pixelRes.changedRegionRatioPercent,
+                  clusteredRegionsCount: pixelRes.regions.length,
+                  elaMeanResidual: elaRes.meanResidual,
+                  elaMaxResidual: elaRes.maxResidual,
+                },
               }),
             });
 
@@ -289,6 +296,9 @@ export function PersonalImageInvestigationPage() {
         ...suspiciousMeta.summaryNotes.map((n) => `Suspicious: ${n}`),
       ];
 
+      const serverWasAttempted = Boolean(serverResult);
+      const inactiveLabel = serverWasAttempted ? 'Not Available' : 'Not Executed';
+
       const dedFace = serverResult?.dedicatedFace;
       const dedAi = serverResult?.dedicatedAi;
       const gem = serverResult?.geminiVisual;
@@ -299,8 +309,9 @@ export function PersonalImageInvestigationPage() {
       } else {
         faceSummaryParts.push(
           dedFace?.note ||
-            serverNotice ||
-            'Detection Unavailable: No dedicated biometric face-matching model returned a score.'
+            (serverNotice
+              ? `${inactiveLabel}: ${serverNotice}`
+              : `${inactiveLabel}: No dedicated biometric face-embedding model returned a score.`)
         );
       }
       if (gem?.status === 'completed' && gem.feasibilityReason) {
@@ -313,8 +324,9 @@ export function PersonalImageInvestigationPage() {
       } else {
         aiSummaryParts.push(
           dedAi?.note ||
-            serverNotice ||
-            'Detection Unavailable: No dedicated AI-generated image detector returned a score.'
+            (serverNotice
+              ? `${inactiveLabel}: ${serverNotice}`
+              : `${inactiveLabel}: No dedicated AI-generated image detector returned a score.`)
         );
       }
       if (gem?.errorNote) {
@@ -324,18 +336,18 @@ export function PersonalImageInvestigationPage() {
       const manipulationSummary =
         dedAi?.deepfakeScorePercent !== null && dedAi?.deepfakeScorePercent !== undefined
           ? `Dedicated deepfake classifier score returned (${dedAi.deepfakeScorePercent}%). Pair this with the JPEG Error Level Analysis (ELA) residual map and metadata review.`
-          : `Dedicated deepfake score: Detection Unavailable. Local JPEG Error Level Analysis (mean residual ${elaRes.meanResidual}, max ${elaRes.maxResidual}) was generated for manual compression-consistency review.`;
+          : `Dedicated deepfake score: ${inactiveLabel}. Local JPEG Error Level Analysis (mean residual ${elaRes.meanResidual}, max ${elaRes.maxResidual}) was generated for manual compression-consistency review.`;
 
       const overallSummary = [
         exactBinaryMatch
-          ? 'Both files share an identical SHA-256 digest (exact copy).'
-          : `Normalized RGB grid comparison measured ${pixelRes.meanRgbDifferencePercent}% mean RGB difference across ${pixelRes.changedRegionRatioPercent}% changed pixels (${pixelRes.regions.length} clustered region(s)). Remember: pixel differences do not prove AI generation.`,
+          ? 'Both files share an identical SHA-256 digest (exact byte-for-byte copy).'
+          : `Normalized RGB grid comparison measured ${pixelRes.meanRgbDifferencePercent}% mean RGB difference across ${pixelRes.changedRegionRatioPercent}% changed pixels (${pixelRes.regions.length} clustered region(s)). Pixel differences do not prove AI generation.`,
         dedFace?.status === 'completed' && dedFace.similarityScore !== null
           ? `Face++ embedding similarity returned ${dedFace.similarityScore} (likeness only; not legal identity).`
-          : 'Biometric face-embedding matching: Detection Unavailable.',
+          : `Biometric face-embedding matching: ${inactiveLabel}.`,
         dedAi?.status === 'completed' && dedAi.aiGeneratedScorePercent !== null
           ? `Dedicated AI-generation detector returned ${dedAi.aiGeneratedScorePercent}%.`
-          : 'Dedicated AI-generation scoring: Detection Unavailable.',
+          : `Dedicated AI-generation scoring: ${inactiveLabel}.`,
         gem?.status === 'completed' && gem.summaryNote ? gem.summaryNote : '',
         serverNotice && !serverResult ? serverNotice : '',
       ]
@@ -357,9 +369,14 @@ export function PersonalImageInvestigationPage() {
         ephemeralMediaOnly: false,
         faceSimilarity: {
           status: dedFace?.status === 'completed' ? 'completed' : 'unavailable',
-          displayLabel:
-            dedFace?.status === 'completed' ? dedFace.displayLabel : 'Detection Unavailable',
-          provider: dedFace?.provider || (gem?.status === 'completed' ? `${gem.model} (quality only)` : 'None configured'),
+          displayLabel: dedFace?.status === 'completed' ? dedFace.displayLabel : inactiveLabel,
+          provider:
+            dedFace?.provider ||
+            (gem?.status === 'completed'
+              ? `${gem.model} (quality review only)`
+              : serverWasAttempted
+                ? 'None configured'
+                : 'Not executed (local only)'),
           similarityScore: dedFace?.similarityScore ?? null,
           thresholds: dedFace?.thresholds ?? null,
           originalFacesDetected:
@@ -390,8 +407,10 @@ export function PersonalImageInvestigationPage() {
           displayLabel:
             dedAi?.status === 'completed' && dedAi.aiGeneratedScorePercent !== null
               ? dedAi.displayLabel
-              : 'Detection Unavailable',
-          provider: dedAi?.provider || 'None configured',
+              : inactiveLabel,
+          provider:
+            dedAi?.provider ||
+            (serverWasAttempted ? 'None configured' : 'Not executed (local only)'),
           aiGeneratedScorePercent: dedAi?.aiGeneratedScorePercent ?? null,
           qualitativeIndicators: gem?.visualAiIndicators || [],
           summary: aiSummaryParts.join(' '),
@@ -404,8 +423,12 @@ export function PersonalImageInvestigationPage() {
           displayLabel:
             dedAi?.deepfakeScorePercent !== null && dedAi?.deepfakeScorePercent !== undefined
               ? 'Detector Score Returned'
-              : 'Detection Unavailable',
-          provider: dedAi?.provider || 'None configured (local ELA active)',
+              : inactiveLabel,
+          provider:
+            dedAi?.provider ||
+            (serverWasAttempted
+              ? 'None configured (local ELA active)'
+              : 'Not executed (local ELA active)'),
           deepfakeScorePercent: dedAi?.deepfakeScorePercent ?? null,
           elaMeanResidual: elaRes.meanResidual,
           elaMaxResidual: elaRes.maxResidual,
@@ -490,7 +513,7 @@ export function PersonalImageInvestigationPage() {
           <p className="font-semibold text-[#2C1B26] mt-0.5">
             {capabilities?.dedicatedFaceModelConfigured
               ? capabilities.faceProviderName
-              : 'Detection Unavailable'}
+              : 'Not Available'}
           </p>
         </div>
         <div className="p-3 rounded-xl bg-[#FAF1EE]/65 border border-[#EEDEE2]">
@@ -498,13 +521,13 @@ export function PersonalImageInvestigationPage() {
           <p className="font-semibold text-[#2C1B26] mt-0.5">
             {capabilities?.dedicatedAiDetectorConfigured
               ? capabilities.aiDetectorProviderName
-              : 'Detection Unavailable'}
+              : 'Not Available'}
           </p>
         </div>
         <div className="p-3 rounded-xl bg-[#FAF1EE]/65 border border-[#EEDEE2]">
-          <p className="text-[#8E7B84]">Visual Quality Inspection</p>
+          <p className="text-[#8E7B84]">Findings Explanation</p>
           <p className="font-semibold text-[#2C1B26] mt-0.5">
-            {capabilities?.geminiVisionAvailable ? 'Gemini (Stateless / No Storage)' : 'Detection Unavailable'}
+            {capabilities?.geminiVisionAvailable ? 'Gemini (Stateless / No Storage)' : 'Not Available'}
           </p>
         </div>
         <div className="p-3 rounded-xl bg-[#EFF3E8]/70 border border-[#D6E0CD]">
@@ -521,8 +544,9 @@ export function PersonalImageInvestigationPage() {
         <p>
           <strong className="text-[#2C1B26]">Privacy &amp; Honesty Commitment:</strong> Uploaded
           photos are never written to disk, never saved to cloud databases, and never used for model
-          training. Missing dedicated detectors are shown honestly as{' '}
-          <strong>Detection Unavailable</strong> rather than fabricating scores or identities.
+          training. Unconfigured or unexecuted detectors are shown honestly as{' '}
+          <strong>Not Available</strong> or <strong>Not Executed</strong> rather than fabricating
+          scores or identities.
         </p>
       </div>
 

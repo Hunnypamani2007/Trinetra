@@ -214,7 +214,7 @@ export function InvestigationReportView({ investigation, onDelete }: Investigati
             <p className="font-display text-2xl font-semibold text-[#2C1B26] tabular-nums mt-1">
               {investigation.faceSimilarity.similarityScore !== null
                 ? `${investigation.faceSimilarity.similarityScore}`
-                : 'Detection Unavailable'}
+                : investigation.faceSimilarity.displayLabel}
             </p>
             <p className="text-[11px] text-[#65525C] mt-1">
               Provider: {investigation.faceSimilarity.provider}
@@ -301,7 +301,7 @@ export function InvestigationReportView({ investigation, onDelete }: Investigati
             <p className="font-display text-2xl font-semibold text-[#2C1B26] tabular-nums mt-1">
               {investigation.aiGeneration.aiGeneratedScorePercent !== null
                 ? `${investigation.aiGeneration.aiGeneratedScorePercent}%`
-                : 'Detection Unavailable'}
+                : investigation.aiGeneration.displayLabel}
             </p>
             <p className="text-[11px] text-[#65525C] mt-1">
               Provider: {investigation.aiGeneration.provider}
@@ -323,7 +323,7 @@ export function InvestigationReportView({ investigation, onDelete }: Investigati
         {investigation.aiGeneration.qualitativeIndicators.length > 0 && (
           <div>
             <p className="text-xs font-semibold text-[#2C1B26] mb-1.5">
-              Qualitative Visual Indicators (Non-Probabilistic VLM Inspection)
+              Qualitative Visual Explanation (Gemini — Non-Probabilistic)
             </p>
             <ul className="list-disc pl-5 space-y-1 text-sm text-[#65525C]">
               {investigation.aiGeneration.qualitativeIndicators.map((ind, idx) => (
@@ -356,7 +356,7 @@ export function InvestigationReportView({ investigation, onDelete }: Investigati
               <p className="font-display text-xl font-semibold text-[#2C1B26] tabular-nums mt-1">
                 {investigation.manipulation.deepfakeScorePercent !== null
                   ? `${investigation.manipulation.deepfakeScorePercent}%`
-                  : 'Detection Unavailable'}
+                  : investigation.manipulation.displayLabel}
               </p>
               <p className="text-[11px] text-[#65525C] mt-1">
                 Provider: {investigation.manipulation.provider}

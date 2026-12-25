@@ -8,9 +8,28 @@ import express, { NextFunction, Request, Response } from 'express';
 
 const PORT = Number(process.env.PORT || 3000);
 const MAX_DECODED_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB per image
+const UPSTREAM_TIMEOUT_MS = 15_000;
+const GEMINI_TIMEOUT_MS = 25_000;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`)),
+          timeoutMs
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 interface FirebaseAppletConfig {
   projectId?: string;
@@ -49,7 +68,9 @@ async function getGooglePublicCerts(): Promise<Record<string, string>> {
     return cachedCerts;
   }
 
-  const res = await fetch(GOOGLE_CERTS_URL);
+  const res = await fetch(GOOGLE_CERTS_URL, {
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+  });
   if (!res.ok) {
     throw new Error(`Unable to retrieve Firebase public signing certificates (${res.status}).`);
   }
@@ -521,12 +542,12 @@ async function runDedicatedFaceMatching(
     return {
       status: 'unavailable',
       provider: null,
-      displayLabel: 'Detection Unavailable',
+      displayLabel: 'Not Available',
       similarityScore: null,
       thresholds: null,
       originalFacesDetected: null,
       suspiciousFacesDetected: null,
-      note: 'No dedicated biometric face-embedding provider (FACEPP_API_KEY / FACEPP_API_SECRET) is configured on the server. No similarity score is fabricated.',
+      note: 'Not Available: No dedicated biometric face-embedding provider (FACEPP_API_KEY / FACEPP_API_SECRET) is configured on the server. No similarity score is fabricated.',
     };
   }
 
@@ -541,6 +562,7 @@ async function runDedicatedFaceMatching(
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: form.toString(),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
     });
 
     const data = (await response.json()) as {
@@ -555,7 +577,7 @@ async function runDedicatedFaceMatching(
       return {
         status: 'unavailable',
         provider: 'Face++ Compare API (v3)',
-        displayLabel: 'Detection Unavailable',
+        displayLabel: 'Not Available',
         similarityScore: null,
         thresholds: null,
         originalFacesDetected: Array.isArray(data.faces1) ? data.faces1.length : null,
@@ -582,7 +604,7 @@ async function runDedicatedFaceMatching(
     return {
       status: hasScore ? 'completed' : 'unavailable',
       provider: 'Face++ Compare API (v3)',
-      displayLabel: hasScore ? 'Embedding Score Returned' : 'Detection Unavailable',
+      displayLabel: hasScore ? 'Embedding Score Returned' : 'Not Available',
       similarityScore: hasScore ? Number(data.confidence!.toFixed(2)) : null,
       thresholds: data.thresholds
         ? {
@@ -600,12 +622,12 @@ async function runDedicatedFaceMatching(
     return {
       status: 'unavailable',
       provider: 'Face++ Compare API (v3)',
-      displayLabel: 'Detection Unavailable',
+      displayLabel: 'Not Available',
       similarityScore: null,
       thresholds: null,
       originalFacesDetected: null,
       suspiciousFacesDetected: null,
-      note: 'Unable to reach the configured Face++ Compare API endpoint.',
+      note: 'Unable to reach or timed out calling the configured Face++ Compare API endpoint.',
     };
   }
 }
@@ -636,6 +658,7 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
       const response = await fetch('https://api.sightengine.com/1.0/check.json', {
         method: 'POST',
         body: formData,
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
 
       const data = (await response.json()) as {
@@ -648,7 +671,7 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
         return {
           status: 'unavailable',
           provider: 'Sightengine GenAI/Deepfake API',
-          displayLabel: 'Detection Unavailable',
+          displayLabel: 'Not Available',
           aiGeneratedScorePercent: null,
           deepfakeScorePercent: null,
           note: data.error?.message
@@ -669,7 +692,7 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
       return {
         status: aiScore !== null || dfScore !== null ? 'completed' : 'unavailable',
         provider: 'Sightengine GenAI/Deepfake API',
-        displayLabel: aiScore !== null || dfScore !== null ? 'Detector Score Returned' : 'Detection Unavailable',
+        displayLabel: aiScore !== null || dfScore !== null ? 'Detector Score Returned' : 'Not Available',
         aiGeneratedScorePercent: aiScore,
         deepfakeScorePercent: dfScore,
         note: 'Scores returned directly by Sightengine genai/deepfake classifiers. Detector outputs can yield false positives on heavily filtered, compressed, or resized images.',
@@ -679,10 +702,10 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
       return {
         status: 'unavailable',
         provider: 'Sightengine GenAI/Deepfake API',
-        displayLabel: 'Detection Unavailable',
+        displayLabel: 'Not Available',
         aiGeneratedScorePercent: null,
         deepfakeScorePercent: null,
-        note: 'Unable to reach the configured Sightengine API endpoint.',
+        note: 'Unable to reach or timed out calling the configured Sightengine API endpoint.',
       };
     }
   }
@@ -700,6 +723,7 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
           Authorization: `Token ${hiveKey}`,
         },
         body: formData,
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
       });
 
       const data = (await response.json()) as {
@@ -717,7 +741,7 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
         return {
           status: 'unavailable',
           provider: 'Hive AI-Generated Image Detector',
-          displayLabel: 'Detection Unavailable',
+          displayLabel: 'Not Available',
           aiGeneratedScorePercent: null,
           deepfakeScorePercent: null,
           note: data.message ? `Hive returned an error: ${data.message}` : `Hive returned HTTP ${response.status}.`,
@@ -732,7 +756,7 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
       return {
         status: aiScore !== null ? 'completed' : 'unavailable',
         provider: 'Hive AI-Generated Image Detector',
-        displayLabel: aiScore !== null ? 'Detector Score Returned' : 'Detection Unavailable',
+        displayLabel: aiScore !== null ? 'Detector Score Returned' : 'Not Available',
         aiGeneratedScorePercent: aiScore,
         deepfakeScorePercent: null,
         note: 'AI-generated class score returned by Hive Moderation API. Deepfake face-swap model is separate and unavailable via this endpoint.',
@@ -742,10 +766,10 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
       return {
         status: 'unavailable',
         provider: 'Hive AI-Generated Image Detector',
-        displayLabel: 'Detection Unavailable',
+        displayLabel: 'Not Available',
         aiGeneratedScorePercent: null,
         deepfakeScorePercent: null,
-        note: 'Unable to reach the configured Hive Moderation API endpoint.',
+        note: 'Unable to reach or timed out calling the configured Hive Moderation API endpoint.',
       };
     }
   }
@@ -753,10 +777,10 @@ async function runDedicatedAiDetection(suspicious: DecodedImage): Promise<Dedica
   return {
     status: 'unavailable',
     provider: null,
-    displayLabel: 'Detection Unavailable',
+    displayLabel: 'Not Available',
     aiGeneratedScorePercent: null,
     deepfakeScorePercent: null,
-    note: 'No dedicated AI-generated image detector (SIGHTENGINE_API_USER / SIGHTENGINE_API_SECRET or HIVE_API_KEY) is configured on the server. No probability score is fabricated.',
+    note: 'Not Available: No dedicated AI-generated image detector (SIGHTENGINE_API_USER / SIGHTENGINE_API_SECRET or HIVE_API_KEY) is configured on the server. No probability score is fabricated.',
   };
 }
 
@@ -811,9 +835,44 @@ const GEMINI_SCHEMA = {
   ],
 };
 
-async function runGeminiQualitativeAssessment(
+interface ClientForensicSummary {
+  meanRgbDifferencePercent?: number;
+  changedRegionRatioPercent?: number;
+  clusteredRegionsCount?: number;
+  elaMeanResidual?: number;
+  elaMaxResidual?: number;
+}
+
+function sanitizeClientForensics(raw: unknown): ClientForensicSummary {
+  if (!raw || typeof raw !== 'object') return {};
+  const obj = raw as Record<string, unknown>;
+  const clamp = (val: unknown, min: number, max: number) =>
+    typeof val === 'number' && Number.isFinite(val)
+      ? Math.min(max, Math.max(min, Number(val.toFixed(2))))
+      : undefined;
+  return {
+    meanRgbDifferencePercent: clamp(obj.meanRgbDifferencePercent, 0, 100),
+    changedRegionRatioPercent: clamp(obj.changedRegionRatioPercent, 0, 100),
+    clusteredRegionsCount:
+      typeof obj.clusteredRegionsCount === 'number' && Number.isFinite(obj.clusteredRegionsCount)
+        ? Math.max(0, Math.min(20, Math.round(obj.clusteredRegionsCount)))
+        : undefined,
+    elaMeanResidual: clamp(obj.elaMeanResidual, 0, 255),
+    elaMaxResidual: clamp(obj.elaMaxResidual, 0, 255),
+  };
+}
+
+async function runGeminiFindingsExplanation(
   original: DecodedImage,
-  suspicious: DecodedImage
+  suspicious: DecodedImage,
+  context: {
+    exactBinaryMatch: boolean;
+    originalMetadata: ExtractedMetadata;
+    suspiciousMetadata: ExtractedMetadata;
+    dedicatedFace: DedicatedFaceResult;
+    dedicatedAi: DedicatedAiDetectorResult;
+    clientForensics: ClientForensicSummary;
+  }
 ): Promise<GeminiVisualAssessment> {
   const ai = getGeminiClient();
   const modelName = 'gemini-helium';
@@ -823,53 +882,84 @@ async function runGeminiQualitativeAssessment(
       model: modelName,
       originalFaceCount: null,
       suspiciousFaceCount: null,
-      originalQuality: 'Unavailable',
-      suspiciousQuality: 'Unavailable',
+      originalQuality: 'Not Available',
+      suspiciousQuality: 'Not Available',
       comparisonFeasible: false,
       feasibilityReason: 'Server-side Gemini API key is not configured.',
       lightingAngleNotes: '',
       visualComparisonNotes: [],
       visualAiIndicators: [],
       visualManipulationIndicators: [],
-      summaryNote: 'Qualitative visual inspection is unavailable because GEMINI_API_KEY is not configured.',
+      summaryNote: 'Gemini explanation of findings is Not Available because GEMINI_API_KEY is not configured.',
       recommendedNextSteps: [],
-      errorNote: 'Detection Unavailable: GEMINI_API_KEY is not configured on the server.',
+      errorNote: 'Not Available: GEMINI_API_KEY is not configured on the server.',
     };
   }
 
-  const systemInstruction = `You are a cautious, neutral digital safety image-inspection assistant supporting a Photo Misuse Investigation workflow.
+  const systemInstruction = `You are a cautious, neutral digital safety report-explanation assistant supporting a Photo Misuse Investigation workflow.
 CRITICAL RULES:
 1. NEVER identify, name, guess, or reveal the identity of any person shown in either photograph.
-2. NEVER output numeric similarity percentages, AI-generation probabilities, confidence percentages, or definitive "real"/"fake"/"same person"/"different person" verdicts.
-3. You are a general vision-language model, NOT a dedicated biometric facial-embedding matcher or calibrated deepfake detector. Describe only directly observable visual quality, face counts, pose/angle/lighting differences, occlusion, and concrete visual artifacts.
-4. Keep every observation calm, factual, non-accusatory, and concise (1 sentence per bullet).
-5. Image 1 is the user's ORIGINAL/REFERENCE photograph. Image 2 is the SUSPICIOUS photograph.
-6. Evaluate both images for face count, visibility/quality (blur, low light, cropping, occlusion), and whether visual comparison is feasible.
-7. Independently inspect Image 2 (SUSPICIOUS) for observable visual cues commonly associated with AI synthesis (e.g., warped geometry, hand/ear/eye irregularities, unnatural skin texture smoothing, garbled text) and manipulation/compositing (e.g., abrupt halo edges around head/hair, mismatched lighting direction/shadows, inconsistent grain/sharpness between foreground and background). If none are clearly observable, say so cleanly in the array.
-8. Never mention RGB pixel difference numbers as AI-generation evidence.`;
+2. NEVER output numeric similarity percentages, AI-generation probabilities, confidence percentages, or definitive "authentic"/"real"/"fake"/"same person"/"different person" verdicts.
+3. Explain ONLY the actual executed detector outputs and forensic measurements provided below, plus directly observable image quality/visibility issues (blur, low light, cropping, multiple faces, occlusion) and concrete observable visual anomalies.
+4. If a dedicated detector returned "Not Available", explicitly respect that gap—do NOT substitute your own probability score or claim the image is authentic.
+5. Never interpret RGB pixel-difference percentages as AI-generation probability.
+6. Keep every bullet calm, factual, non-accusatory, and concise (1 sentence per bullet).`;
+
+  const findingsContextText = JSON.stringify({
+    exactBinaryMatch: context.exactBinaryMatch,
+    faceEmbeddingDetector: {
+      status: context.dedicatedFace.displayLabel,
+      provider: context.dedicatedFace.provider || 'Not Configured',
+      similarityScore: context.dedicatedFace.similarityScore,
+      originalFacesDetected: context.dedicatedFace.originalFacesDetected,
+      suspiciousFacesDetected: context.dedicatedFace.suspiciousFacesDetected,
+    },
+    aiGenerationAndDeepfakeDetector: {
+      status: context.dedicatedAi.displayLabel,
+      provider: context.dedicatedAi.provider || 'Not Configured',
+      aiGeneratedScorePercent: context.dedicatedAi.aiGeneratedScorePercent,
+      deepfakeScorePercent: context.dedicatedAi.deepfakeScorePercent,
+    },
+    measuredForensics: {
+      rgbMeanDifferencePercent: context.clientForensics.meanRgbDifferencePercent ?? null,
+      rgbChangedRegionPercent: context.clientForensics.changedRegionRatioPercent ?? null,
+      clusteredChangedRegions: context.clientForensics.clusteredRegionsCount ?? null,
+      elaMeanResidual: context.clientForensics.elaMeanResidual ?? null,
+      elaMaxResidual: context.clientForensics.elaMaxResidual ?? null,
+      originalMetadataAnomalies: context.originalMetadata.anomalies,
+      suspiciousMetadataAnomalies: context.suspiciousMetadata.anomalies,
+      c2paMarkerPresent:
+        context.originalMetadata.c2paMarkerDetected || context.suspiciousMetadata.c2paMarkerDetected,
+    },
+  });
 
   try {
-    const interaction = await ai.interactions.create({
-      model: modelName,
-      store: false,
-      system_instruction: systemInstruction,
-      generation_config: { thinking_level: 'low' },
-      input: [
-        { type: 'text', text: 'IMAGE 1 (ORIGINAL / REFERENCE PHOTOGRAPH):' },
-        { type: 'image', mime_type: original.mimeType, data: original.base64 },
-        { type: 'text', text: 'IMAGE 2 (SUSPICIOUS PHOTOGRAPH):' },
-        { type: 'image', mime_type: suspicious.mimeType, data: suspicious.base64 },
-        {
+    const interaction = await withTimeout(
+      ai.interactions.create({
+        model: modelName,
+        store: false,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        input: [
+          { type: 'text', text: `ACTUAL EXECUTED DETECTOR & FORENSIC RESULTS:\n${findingsContextText}` },
+          { type: 'text', text: 'IMAGE 1 (ORIGINAL / REFERENCE PHOTOGRAPH):' },
+          { type: 'image', mime_type: original.mimeType, data: original.base64 },
+          { type: 'text', text: 'IMAGE 2 (SUSPICIOUS PHOTOGRAPH):' },
+          { type: 'image', mime_type: suspicious.mimeType, data: suspicious.base64 },
+          {
+            type: 'text',
+            text: 'Return the structured JSON explaining the actual detector/forensic findings above, face visibility/quality across both images, and any observable visual artifacts in Image 2. Do not fabricate scores, probabilities, or identities.',
+          },
+        ],
+        response_format: {
           type: 'text',
-          text: 'Return the structured JSON qualitative assessment comparing face visibility/quality across both images and noting any observable AI-generation or manipulation cues in Image 2. Do not fabricate scores, percentages, or identities.',
+          mime_type: 'application/json',
+          schema: GEMINI_SCHEMA,
         },
-      ],
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: GEMINI_SCHEMA,
-      },
-    });
+      }),
+      GEMINI_TIMEOUT_MS,
+      'Gemini explanation request'
+    );
 
     const text = interaction.output_text?.trim();
     if (!text) {
@@ -916,17 +1006,17 @@ CRITICAL RULES:
       model: modelName,
       originalFaceCount: null,
       suspiciousFaceCount: null,
-      originalQuality: 'Unavailable',
-      suspiciousQuality: 'Unavailable',
+      originalQuality: 'Not Available',
+      suspiciousQuality: 'Not Available',
       comparisonFeasible: false,
-      feasibilityReason: 'Qualitative visual inspection could not be completed.',
+      feasibilityReason: 'Findings explanation could not be completed.',
       lightingAngleNotes: '',
       visualComparisonNotes: [],
       visualAiIndicators: [],
       visualManipulationIndicators: [],
-      summaryNote: 'Server-side visual inspection returned an error; no findings were fabricated.',
+      summaryNote: 'Gemini explanation returned an error; no findings were fabricated.',
       recommendedNextSteps: [],
-      errorNote: `Detection Unavailable: ${message.slice(0, 200)}`,
+      errorNote: `Not Available: ${message.slice(0, 200)}`,
     };
   }
 }
@@ -981,6 +1071,7 @@ async function createServer() {
         consentGranted?: unknown;
         originalImage?: unknown;
         suspiciousImage?: unknown;
+        clientForensics?: unknown;
       };
 
       if (body?.consentGranted !== true) {
@@ -1003,19 +1094,32 @@ async function createServer() {
         return;
       }
 
-      // Run all independent detectors in parallel strictly in memory
-      const [originalMetadata, suspiciousMetadata, dedicatedFace, dedicatedAi, geminiVisual] =
+      const clientForensics = sanitizeClientForensics(body.clientForensics);
+
+      // Phase 1–3: Run metadata inspection and dedicated detectors in parallel in memory
+      const [originalMetadata, suspiciousMetadata, dedicatedFace, dedicatedAi] =
         await Promise.all([
           inspectMetadataBuffer(originalImage),
           inspectMetadataBuffer(suspiciousImage),
           runDedicatedFaceMatching(originalImage, suspiciousImage),
           runDedicatedAiDetection(suspiciousImage),
-          runGeminiQualitativeAssessment(originalImage, suspiciousImage),
         ]);
+
+      const exactBinaryMatch = originalMetadata.sha256 === suspiciousMetadata.sha256;
+
+      // Phase 4: Run Gemini strictly to explain the actual executed detector & forensic findings
+      const geminiVisual = await runGeminiFindingsExplanation(originalImage, suspiciousImage, {
+        exactBinaryMatch,
+        originalMetadata,
+        suspiciousMetadata,
+        dedicatedFace,
+        dedicatedAi,
+        clientForensics,
+      });
 
       res.json({
         analyzedAt: new Date().toISOString(),
-        exactBinaryMatch: originalMetadata.sha256 === suspiciousMetadata.sha256,
+        exactBinaryMatch,
         originalMetadata,
         suspiciousMetadata,
         dedicatedFace,
@@ -1035,8 +1139,31 @@ async function createServer() {
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
+    });
+    // Vite 8 still emits transport.connect(...) inside /@vite/client even when hmr/ws are false.
+    // Skip the auto-connect call so preview environments without an attached WS don't throw unhandled rejections,
+    // while keeping createHotContext/updateStyle/removeStyle exports intact for CSS modules & Tailwind.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const patched = result.code.replace(
+          'transport.connect(createHMRHandler(handleMessage));',
+          '/* HMR disabled in Express middleware mode */'
+        );
+        res.type('application/javascript').send(patched);
+      } catch (err) {
+        next(err);
+      }
     });
     app.use(vite.middlewares);
   } else {
