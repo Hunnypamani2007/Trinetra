@@ -1,4 +1,5 @@
-import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { useEffect } from 'react';
+import { BrowserRouter, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { WorkspaceProvider, useWorkspace } from './context/WorkspaceContext';
 import { AppShellLayout } from './layouts/AppShellLayout';
@@ -45,11 +46,31 @@ function PublicContainedPageLayout() {
   return <PublicContainedWrapper />;
 }
 
+function ScrollToHash() {
+  const { pathname, hash } = useLocation();
+
+  useEffect(() => {
+    if (hash) {
+      const target = document.getElementById(hash.slice(1));
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth' });
+        return;
+      }
+    }
+    window.scrollTo(0, 0);
+  }, [pathname, hash]);
+
+  return null;
+}
+
+const routerBasename = import.meta.env.BASE_URL.replace(/\/$/, '') || '/';
+
 export default function App() {
   return (
     <ErrorBoundary>
       <WorkspaceProvider>
-        <BrowserRouter>
+        <BrowserRouter basename={routerBasename}>
+          <ScrollToHash />
           <Routes>
             {/* Public Marketing & Auth Routes */}
             <Route element={<PublicLayout />}>

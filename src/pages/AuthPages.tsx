@@ -35,13 +35,35 @@ function getReadableAuthError(err: unknown): string {
   if (code.includes('popup-closed-by-user')) {
     return 'Google sign-in popup was closed before finishing. Please try again.';
   }
+  if (code.includes('cancelled-popup-request')) {
+    return 'Another sign-in popup was opened, cancelling the previous request. Please try again.';
+  }
   if (code.includes('popup-blocked')) {
     return 'Browser blocked the sign-in popup. Please allow popups for this site and try again.';
   }
-  if (code.includes('network-request-failed')) {
-    return 'Network error while connecting to Google Sign-In. Please check your connection.';
+  if (code.includes('unauthorized-domain')) {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Domain "${host}" is not authorized for Google Sign-In. Add it under Firebase Console → Authentication → Settings → Authorized domains.`;
   }
-  return err instanceof Error
+  if (code.includes('operation-not-allowed')) {
+    return 'Google Sign-In is not enabled for this Firebase project. Enable Google under Firebase Console → Authentication → Sign-in method.';
+  }
+  if (code.includes('account-exists-with-different-credential')) {
+    return 'An account already exists with this email using a different sign-in method.';
+  }
+  if (code.includes('user-disabled')) {
+    return 'This Google account has been disabled in Firebase Authentication.';
+  }
+  if (code.includes('network-request-failed')) {
+    return 'Network error while connecting to Google Sign-In. Please check your connection and try again.';
+  }
+  if (code.includes('invalid-api-key') || code.includes('app-not-authorized')) {
+    return 'Firebase Authentication configuration is not authorized for this application. Please verify the Firebase project setup.';
+  }
+  if (code.includes('internal-error')) {
+    return 'Google Sign-In encountered an unexpected authentication error. Please try again in a moment.';
+  }
+  return err instanceof Error && err.message
     ? err.message
     : 'Unable to complete Google Sign-In. Please try again.';
 }
@@ -69,7 +91,7 @@ function GoogleAuthCard({ mode }: { mode: 'login' | 'register' }) {
     setIsLoading(true);
     try {
       await signInWithGoogle();
-      navigate('/dashboard');
+      navigate('/dashboard', { replace: true });
     } catch (err) {
       setError(getReadableAuthError(err));
     } finally {
@@ -133,7 +155,7 @@ function GoogleAuthCard({ mode }: { mode: 'login' | 'register' }) {
             className="w-full py-3 px-5 inline-flex items-center justify-center gap-3 text-sm font-medium text-[#2C1B26] bg-white border border-[#DEC8D0] hover:bg-[#FAF1EE] disabled:opacity-60 rounded-full shadow-xs transition-colors cursor-pointer"
           >
             <GoogleMark />
-            <span>{isLoading ? 'Connecting to Google…' : 'Sign in with Google'}</span>
+            <span>{isLoading ? 'Connecting to Google…' : 'Continue with Google'}</span>
           </button>
 
           <div className="relative py-1 flex items-center">

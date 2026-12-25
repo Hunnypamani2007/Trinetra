@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, FileSearch, FileText, FolderLock, LifeBuoy, Lock } from 'lucide-react';
 import { PastelEditorialImage } from '../components/PastelEditorialImage';
 import { useWorkspace } from '../context/WorkspaceContext';
+import womensSafetyImg from '../assets/images/trinetra_womens_safety_1797517936430.jpg';
 
 export function WomensSafetyOverviewPage() {
   const { evidence, incidents } = useWorkspace();
@@ -23,7 +24,7 @@ export function WomensSafetyOverviewPage() {
         </div>
         <div className="w-full md:w-52 shrink-0 aspect-[4/3] rounded-2xl overflow-hidden border border-[#D6E0CD] bg-white">
           <PastelEditorialImage
-            src="/src/assets/images/trinetra_womens_safety_1797517936430.jpg"
+            src={womensSafetyImg}
             alt="Women's Digital Safety & Privacy editorial artwork"
             fallbackTitle="Women's Digital Safety & Privacy"
             className="w-full h-full object-cover"

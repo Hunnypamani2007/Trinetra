@@ -121,19 +121,19 @@ export function PublicLayout() {
             aria-label="Primary Navigation"
             className="hidden lg:flex items-center gap-7 text-sm font-medium text-[#65525C]"
           >
-            <a
-              href="/#top"
+            <Link
+              to="/#top"
               className="inline-flex items-center gap-1.5 text-[#2C1B26] font-semibold border-b-2 border-[#8D546B] py-1 whitespace-nowrap shrink-0"
             >
               <Home className="w-3.5 h-3.5 text-[#8D546B]" aria-hidden="true" />
               Home
-            </a>
-            <a
-              href="/#about"
+            </Link>
+            <Link
+              to="/#about"
               className="hover:text-[#8D546B] transition-colors whitespace-nowrap shrink-0 py-1"
             >
               About
-            </a>
+            </Link>
 
             <div
               className="relative"
@@ -261,20 +261,20 @@ export function PublicLayout() {
         {/* Mobile Drawer */}
         {mobileMenuOpen && (
           <div className="lg:hidden max-w-7xl mx-auto mt-2 rounded-2xl border border-[#EEDEE2] bg-white shadow-lg px-4 py-4 space-y-2">
-            <a
-              href="/#top"
+            <Link
+              to="/#top"
               onClick={() => setMobileMenuOpen(false)}
               className="block px-3 py-2.5 rounded-xl text-sm font-medium text-[#2C1B26] hover:bg-[#FAF1EE]"
             >
               Home
-            </a>
-            <a
-              href="/#about"
+            </Link>
+            <Link
+              to="/#about"
               onClick={() => setMobileMenuOpen(false)}
               className="block px-3 py-2.5 rounded-xl text-sm font-medium text-[#2C1B26] hover:bg-[#FAF1EE]"
             >
               About
-            </a>
+            </Link>
             <Link
               to="/media-intelligence"
               onClick={() => setMobileMenuOpen(false)}

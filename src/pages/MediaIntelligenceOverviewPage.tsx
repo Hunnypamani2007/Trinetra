@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, AudioLines, Image as ImageIcon, Info, Video } from 'lucide-react';
 import { PastelEditorialImage } from '../components/PastelEditorialImage';
 import { useWorkspace } from '../context/WorkspaceContext';
+import mediaIntelligenceImg from '../assets/images/trinetra_media_intelligence_1797517933032.jpg';
 
 export function MediaIntelligenceOverviewPage() {
   const { reports } = useWorkspace();
@@ -25,7 +26,7 @@ export function MediaIntelligenceOverviewPage() {
         </div>
         <div className="w-full md:w-52 shrink-0 aspect-[4/3] rounded-2xl overflow-hidden border border-[#EEDEE2] bg-white">
           <PastelEditorialImage
-            src="/src/assets/images/trinetra_media_intelligence_1797517933032.jpg"
+            src={mediaIntelligenceImg}
             alt="Media Authenticity Intelligence editorial artwork"
             fallbackTitle="Media Authenticity Intelligence"
             className="w-full h-full object-cover"

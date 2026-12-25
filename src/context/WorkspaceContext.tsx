@@ -38,7 +38,7 @@ interface WorkspaceContextValue {
   reports: ForensicReport[];
   evidence: EvidenceItem[];
   incidents: IncidentRecord[];
-  signInWithGoogle: () => Promise<void>;
+  signInWithGoogle: () => Promise<User>;
   enterStage1Preview: (customIdentity?: { displayName?: string; email?: string }) => void;
   signOutStage1: () => Promise<void>;
   addReport: (report: ForensicReport) => void;
@@ -131,6 +131,17 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setAuthReady(true);
         return;
       }
+
+      // Immediately surface authenticated Google identity before awaiting Firestore sync
+      setProfile((prev) => ({
+        ...prev,
+        uid: user.uid,
+        displayName: user.displayName || prev.displayName || 'TRINETRA User',
+        email: user.email || prev.email || '',
+        photoURL: user.photoURL || undefined,
+        sessionMode: 'firebase_google',
+      }));
+      setIsStage1SessionActive(true);
 
       const userPath = `users/${user.uid}`;
       try {
@@ -306,45 +317,45 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     return () => unsubscribe();
   }, []);
 
-  // Persist local preview state only when not authenticated with Firebase
+  // Persist local preview state only after auth initializes and when not signed in with Firebase
   useEffect(() => {
-    if (firebaseUser) return;
+    if (!authReady || firebaseUser) return;
     try {
       localStorage.setItem(STORAGE_KEYS.session, JSON.stringify(isStage1SessionActive));
     } catch {
       // Ignore quota errors
     }
-  }, [isStage1SessionActive, firebaseUser]);
+  }, [authReady, isStage1SessionActive, firebaseUser]);
 
   useEffect(() => {
-    if (firebaseUser) return;
+    if (!authReady || firebaseUser) return;
     try {
       localStorage.setItem(STORAGE_KEYS.profile, JSON.stringify(profile));
     } catch {
       // Ignore quota errors
     }
-  }, [profile, firebaseUser]);
+  }, [authReady, profile, firebaseUser]);
 
   useEffect(() => {
-    if (firebaseUser) return;
+    if (!authReady || firebaseUser) return;
     try {
       localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
     } catch {
       // Ignore quota errors
     }
-  }, [settings, firebaseUser]);
+  }, [authReady, settings, firebaseUser]);
 
   useEffect(() => {
-    if (firebaseUser) return;
+    if (!authReady || firebaseUser) return;
     try {
       localStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(reports));
     } catch {
       // Ignore quota errors
     }
-  }, [reports, firebaseUser]);
+  }, [authReady, reports, firebaseUser]);
 
   useEffect(() => {
-    if (firebaseUser) return;
+    if (!authReady || firebaseUser) return;
     try {
       const sanitizedEvidence = settings.autoClearPreviewsOnExit
         ? evidence.map(({ previewDataUrl: _omit, ...rest }) => rest)
@@ -353,16 +364,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore quota errors
     }
-  }, [evidence, settings.autoClearPreviewsOnExit, firebaseUser]);
+  }, [authReady, evidence, settings.autoClearPreviewsOnExit, firebaseUser]);
 
   useEffect(() => {
-    if (firebaseUser) return;
+    if (!authReady || firebaseUser) return;
     try {
       localStorage.setItem(STORAGE_KEYS.incidents, JSON.stringify(incidents));
     } catch {
       // Ignore quota errors
     }
-  }, [incidents, firebaseUser]);
+  }, [authReady, incidents, firebaseUser]);
 
   const value = useMemo<WorkspaceContextValue>(
     () => ({
@@ -375,7 +386,20 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       evidence,
       incidents,
       signInWithGoogle: async () => {
-        await signInWithPopup(auth, googleProvider);
+        const credential = await signInWithPopup(auth, googleProvider);
+        const signedInUser = credential.user;
+        setFirebaseUser(signedInUser);
+        setProfile((prev) => ({
+          ...prev,
+          uid: signedInUser.uid,
+          displayName: signedInUser.displayName || 'TRINETRA User',
+          email: signedInUser.email || '',
+          photoURL: signedInUser.photoURL || undefined,
+          sessionMode: 'firebase_google',
+        }));
+        setIsStage1SessionActive(true);
+        setAuthReady(true);
+        return signedInUser;
       },
       enterStage1Preview: (customIdentity) => {
         if (customIdentity?.displayName || customIdentity?.email) {
@@ -392,12 +416,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         if (auth.currentUser) {
           await firebaseSignOut(auth);
         }
+        setFirebaseUser(null);
         setIsStage1SessionActive(false);
         setProfile(DEFAULT_PROFILE);
         setSettings(DEFAULT_SETTINGS);
         setReports([]);
         setEvidence([]);
         setIncidents([]);
+        try {
+          localStorage.removeItem(STORAGE_KEYS.session);
+        } catch {
+          // Ignore storage errors
+        }
       },
       addReport: (report) => {
         setReports((prev) => [report, ...prev]);

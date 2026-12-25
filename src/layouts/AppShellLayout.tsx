@@ -85,6 +85,7 @@ const ROUTE_TITLES: Record<string, string> = {
 
 export function AppShellLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
   const { profile, isGoogleAuthenticated, signOutStage1 } = useWorkspace();
   const location = useLocation();
   const navigate = useNavigate();
@@ -92,8 +93,12 @@ export function AppShellLayout() {
   const currentTitle = ROUTE_TITLES[location.pathname] || 'Workspace';
 
   const handleSignOut = async () => {
-    await signOutStage1();
-    navigate('/login');
+    try {
+      await signOutStage1();
+      navigate('/login', { replace: true });
+    } catch (err) {
+      console.error('Failed to sign out cleanly:', err);
+    }
   };
 
   const renderGroup = (heading: string, items: NavItem[], tone: 'plum' | 'sage' = 'plum') => (
@@ -150,11 +155,26 @@ export function AppShellLayout() {
       </nav>
 
       <div className="p-3 border-t border-[#EEDEE2] space-y-2">
-        <div className="px-3 py-2 rounded-xl bg-[#FAF1EE] border border-[#EEDEE2]">
-          <p className="text-xs font-medium text-[#2C1B26] truncate">{profile.displayName}</p>
-          <p className="text-xs text-[#8E7B84] truncate">
-            {isGoogleAuthenticated ? 'Google Account Synced' : 'Local Preview Workspace'}
-          </p>
+        <div className="px-3 py-2 rounded-xl bg-[#FAF1EE] border border-[#EEDEE2] flex items-center gap-2.5">
+          {isGoogleAuthenticated && profile.photoURL && !avatarFailed ? (
+            <img
+              src={profile.photoURL}
+              alt=""
+              onError={() => setAvatarFailed(true)}
+              referrerPolicy="no-referrer"
+              className="w-8 h-8 rounded-full object-cover border border-[#EEDEE2] shrink-0"
+            />
+          ) : (
+            <div className="w-8 h-8 rounded-full bg-[#FCEBF0] border border-[#F0D5DF] text-[#8D546B] text-xs font-semibold flex items-center justify-center shrink-0">
+              {(profile.displayName || 'U').charAt(0).toUpperCase()}
+            </div>
+          )}
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-medium text-[#2C1B26] truncate">{profile.displayName}</p>
+            <p className="text-xs text-[#8E7B84] truncate">
+              {isGoogleAuthenticated ? profile.email || 'Google Account Synced' : 'Local Preview Workspace'}
+            </p>
+          </div>
         </div>
         <button
           type="button"

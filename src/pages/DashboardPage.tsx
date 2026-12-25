@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import { PastelEditorialImage } from '../components/PastelEditorialImage';
 import { useWorkspace } from '../context/WorkspaceContext';
+import mediaIntelligenceImg from '../assets/images/trinetra_media_intelligence_1797517933032.jpg';
+import womensSafetyImg from '../assets/images/trinetra_womens_safety_1797517936430.jpg';
 
 export function DashboardPage() {
   const { profile, reports, evidence, incidents } = useWorkspace();
@@ -102,7 +104,7 @@ export function DashboardPage() {
               </div>
               <div className="w-20 h-16 rounded-xl overflow-hidden border border-[#EEDEE2] bg-white shrink-0">
                 <PastelEditorialImage
-                  src="/src/assets/images/trinetra_media_intelligence_1797517933032.jpg"
+                  src={mediaIntelligenceImg}
                   alt="Media Authenticity artwork"
                   fallbackTitle="Media Intelligence"
                   className="w-full h-full object-cover"
@@ -164,7 +166,7 @@ export function DashboardPage() {
               </div>
               <div className="w-20 h-16 rounded-xl overflow-hidden border border-[#D6E0CD] bg-white shrink-0">
                 <PastelEditorialImage
-                  src="/src/assets/images/trinetra_womens_safety_1797517936430.jpg"
+                  src={womensSafetyImg}
                   alt="Women's Digital Safety artwork"
                   fallbackTitle="Women's Safety"
                   className="w-full h-full object-cover"

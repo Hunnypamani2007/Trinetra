@@ -8,12 +8,14 @@ export function UserProfilePage() {
   const [region, setRegion] = useState(profile.region);
   const [preferredLanguage, setPreferredLanguage] = useState(profile.preferredLanguage);
   const [saved, setSaved] = useState(false);
+  const [avatarFailed, setAvatarFailed] = useState(false);
 
   useEffect(() => {
     setDisplayName(profile.displayName);
     setRegion(profile.region);
     setPreferredLanguage(profile.preferredLanguage);
-  }, [profile.displayName, profile.region, profile.preferredLanguage]);
+    setAvatarFailed(false);
+  }, [profile.displayName, profile.region, profile.preferredLanguage, profile.photoURL]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -41,6 +43,33 @@ export function UserProfilePage() {
       </div>
 
       <section className="bg-white border border-[#EEDEE2] rounded-2xl p-6 space-y-6">
+        {isGoogleAuthenticated && (
+          <div className="flex items-center gap-4 pb-5 border-b border-[#EEDEE2]">
+            {profile.photoURL && !avatarFailed ? (
+              <img
+                src={profile.photoURL}
+                alt={profile.displayName}
+                onError={() => setAvatarFailed(true)}
+                referrerPolicy="no-referrer"
+                className="w-14 h-14 rounded-full object-cover border border-[#EEDEE2] shrink-0"
+              />
+            ) : (
+              <div className="w-14 h-14 rounded-full bg-[#FCEBF0] border border-[#F0D5DF] text-[#8D546B] text-lg font-semibold flex items-center justify-center shrink-0">
+                {(profile.displayName || 'U').charAt(0).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0 space-y-0.5">
+              <p className="text-sm font-semibold text-[#2C1B26] truncate">{profile.displayName}</p>
+              <p className="text-xs text-[#65525C] truncate">{profile.email}</p>
+              {profile.uid && (
+                <p className="text-[11px] font-mono text-[#8E7B84] truncate">
+                  UID: {profile.uid}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
         {saved && (
           <div className="flex items-center gap-2 p-3 rounded-xl bg-[#EFF3E8] border border-[#C6D4B8] text-sm text-[#3B4A34]">
             <CheckCircle2 className="w-4 h-4 text-[#5B6D52] shrink-0" aria-hidden="true" />
